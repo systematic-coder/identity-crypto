@@ -168,7 +168,7 @@ History is checked once; messages are checked against it.
 - **Key builders** (`keys`, see below): the delegation, proof, rotation and
   revocation signatures over those transcripts, with the device window cap.
 
-Every primitive comes from [`rust_jwk_duo`](https://github.com/qtpi-bonding-org/rust_jwk_duo), re-exported as
+Every primitive comes from [`rust_jwk_duo`](https://github.com/systematic-code-org/rust_jwk_duo), re-exported as
 `identity_crypto::jwk_duo`. Sign transcripts with the `keys` builders (below),
 not with `jwk_duo` directly, so the window caps and transcript rules apply.
 
@@ -203,7 +203,7 @@ real keys, real signatures and fixtures (`TestKey`, `Principal`, `Fleet`,
 
 ```toml
 [dev-dependencies]
-identity-crypto = { git = "https://github.com/qtpi-bonding/identity-crypto.git", rev = "<rev>", features = ["testkit"] }
+identity-crypto = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "<rev>", features = ["testkit"] }
 ```
 
 Its helpers call the same `keys` builders as the real API; they are test

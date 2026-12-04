@@ -10,7 +10,7 @@ public:
   - Protobuf
   links:
   - type: repo
-    url: https://github.com/qtpi-bonding/identity-crypto
+    url: https://github.com/systematic-coder/identity-crypto
 facts:
 - id: p256-only-public-keys
   assertion: PublicKey accepts only ECDSA P-256 keys as 65-byte uncompressed SEC1 points that lie on the
