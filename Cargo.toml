@@ -15,14 +15,14 @@ rust-version = "1.89"
 [workspace.dependencies]
 identity-crypto = { path = ".", version = "0.12.0" }
 identity-keyfile = { path = "identity-keyfile", version = "0.12.0" }
-coded-error = { git = "https://github.com/qtpi-bonding/coded-error.git", rev = "de21d22e31baff78eae7d4ca817b87430bff1f81", default-features = false }
+coded-error = { git = "https://github.com/systematic-coder/coded-error.git", rev = "390ba468540b62e1e90a3dce76dfa0dbcf44fee4", default-features = false }
 
 [features]
 # Test fixtures for consumers' dev-dependencies. Off by default.
 testkit = []
 
 [dependencies]
-rust_jwk_duo = { git = "https://github.com/qtpi-bonding-org/rust_jwk_duo.git", rev = "28521fab1bbc68ec051269ff0ea09b2b3766c4e3" }
+rust_jwk_duo = { git = "https://github.com/systematic-code-org/rust_jwk_duo.git", rev = "28521fab1bbc68ec051269ff0ea09b2b3766c4e3" }
 sha2 = "0.11"
 hex = "0.4"
 thiserror = "2"
