@@ -392,3 +392,19 @@ fn a_symlinked_root_counts_as_present_by_default() {
     });
     assert!(!strict.has_root());
 }
+
+#[test]
+fn a_symlinked_device_file_stops_a_split_create_before_any_root_is_written() {
+    let s = split();
+    fs::create_dir(&s.dev).unwrap();
+    fs::set_permissions(&s.dev, fs::Permissions::from_mode(0o700)).unwrap();
+    let elsewhere = s._parent.path().join("elsewhere");
+    fs::write(&elsewhere, b"").unwrap();
+    symlink(&elsewhere, s.dev.join(DEVICE_FILE)).unwrap();
+
+    let result = IdentityKeys::create_or_load_at(&s.layout, NOW, TTL);
+
+    assert!(matches!(result, Err(KeyfileError::NotAFile(_))), "{:?}", result.as_ref().err());
+    assert!(!s.root.join(ROOT_FILE).exists(), "a root key was written");
+    assert!(!s.layout.has_root());
+}

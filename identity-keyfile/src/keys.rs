@@ -627,6 +627,10 @@ impl IdentityKeys {
             if layout.has_root() && !exists(&layout.device_dir().join(AGENT_ID_FILE)) {
                 return Err(KeyfileError::OrphanRoot(layout.root_dir().to_path_buf()));
             }
+            // A linked key file is refused before the root is written, so a
+            // refusal never leaves an orphan root behind.
+            files::refuse_linked(layout.root_dir(), &[ROOT_FILE])?;
+            files::refuse_linked(layout.device_dir(), &DEVICE_SIDE_FILES)?;
             files::ensure_layout(layout)?;
             let _locks = files::lock_layout_exclusive(layout)?;
             if exists(&layout.device_dir().join(AGENT_ID_FILE)) {
