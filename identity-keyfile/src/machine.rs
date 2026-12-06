@@ -6,6 +6,7 @@ use crate::error::{EnrolmentCheck, KeyfileError};
 use crate::files;
 use crate::private_fs;
 use crate::private_fs::effective_uid;
+use crate::storage_policy::{EntryFacts, KeyStoragePolicy, Refusal};
 use identity_crypto::{pb, PrincipalId, PublicKey};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -25,6 +26,7 @@ const SERVICES_DIR: &str = "services";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineDir {
     path: PathBuf,
+    storage_policy: KeyStoragePolicy,
 }
 
 impl MachineDir {
@@ -55,12 +57,30 @@ impl MachineDir {
                 "machine identity dir must be absolute",
             ));
         }
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            storage_policy: KeyStoragePolicy::default(),
+        })
     }
 
     /// A machine directory at `path`. Nothing is checked or created.
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            storage_policy: KeyStoragePolicy::default(),
+        }
+    }
+
+    /// This machine directory under `policy`: the policy applies to the
+    /// directory, the index file, its lock and every enrolled directory.
+    pub fn with_storage_policy(mut self, policy: KeyStoragePolicy) -> Self {
+        self.storage_policy = policy;
+        self
+    }
+
+    /// The storage policy of this machine directory.
+    pub fn storage_policy(&self) -> KeyStoragePolicy {
+        self.storage_policy
     }
 
     /// The directory itself.
@@ -70,7 +90,7 @@ impl MachineDir {
 
     /// Creates the directory (mode 0700) when missing, then checks it.
     pub fn ensure(&self) -> Result<(), KeyfileError> {
-        private_fs::create_private_dir(&self.path, &crate::KeyStoragePolicy::default())
+        private_fs::create_private_dir(&self.path, &self.storage_policy)
     }
 }
 
@@ -157,6 +177,8 @@ struct IndexFile {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EnrolmentIndex {
     services: BTreeMap<String, Enrolment>,
+    /// The policy of the machine directory it was read from; applied by `checked`.
+    storage_policy: KeyStoragePolicy,
 }
 
 /// The lock file that guards `enrolments.json`.
@@ -190,22 +212,34 @@ fn mismatch(key: &str, check: EnrolmentCheck) -> KeyfileError {
 }
 
 impl EnrolmentIndex {
+    /// An index with no entries that keeps the machine's policy.
+    fn empty(machine: &MachineDir) -> Self {
+        Self {
+            services: BTreeMap::new(),
+            storage_policy: machine.storage_policy,
+        }
+    }
+
     /// Reads the index. A missing file is an empty index. Takes a shared lock.
     pub fn read(machine: &MachineDir) -> Result<Self, KeyfileError> {
         match fs::symlink_metadata(machine.path()) {
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::empty(machine)),
             Err(e) => return Err(crate::error::io(machine.path(), e)),
         }
-        let _lock = files::lock_shared(machine.path())?;
+        let _lock = files::lock_shared(machine.path(), &machine.storage_policy())?;
         Self::read_locked(machine)
     }
 
     fn read_locked(machine: &MachineDir) -> Result<Self, KeyfileError> {
         let path = index_path(machine);
-        let bytes = match private_fs::read_private_file(&path, private_fs::MAX_PUBLIC_FILE_BYTES, &crate::KeyStoragePolicy::default()) {
+        let bytes = match private_fs::read_private_file(
+            &path,
+            private_fs::MAX_PUBLIC_FILE_BYTES,
+            &machine.storage_policy,
+        ) {
             Ok(bytes) => bytes,
-            Err(KeyfileError::Missing(_)) => return Ok(Self::default()),
+            Err(KeyfileError::Missing(_)) => return Ok(Self::empty(machine)),
             Err(error) => return Err(error),
         };
         let value: serde_json::Value =
@@ -225,6 +259,7 @@ impl EnrolmentIndex {
         })?;
         Ok(Self {
             services: file.services,
+            storage_policy: machine.storage_policy,
         })
     }
 
@@ -247,7 +282,7 @@ impl EnrolmentIndex {
         let Some(entry) = self.get(key) else {
             return Ok(None);
         };
-        check_entry(key, entry)?;
+        check_entry(key, entry, &self.storage_policy)?;
         Ok(Some(entry))
     }
 
@@ -270,8 +305,8 @@ impl EnrolmentIndex {
             ));
         }
         machine.ensure()?;
-        let _lock = files::lock_exclusive(machine.path())?;
-        check_entry(key, &entry)?;
+        let _lock = files::lock_exclusive(machine.path(), &machine.storage_policy())?;
+        check_entry(key, &entry, &machine.storage_policy)?;
         let mut index = Self::read_locked(machine)?;
         index.services.insert(key.to_string(), entry);
         index.write_locked(machine)
@@ -280,7 +315,7 @@ impl EnrolmentIndex {
     /// Removes `key`. Returns whether it was present. Takes the exclusive lock.
     pub fn remove(machine: &MachineDir, key: &str) -> Result<bool, KeyfileError> {
         machine.ensure()?;
-        let _lock = files::lock_exclusive(machine.path())?;
+        let _lock = files::lock_exclusive(machine.path(), &machine.storage_policy())?;
         let mut index = Self::read_locked(machine)?;
         let existed = index.services.remove(key).is_some();
         if existed {
@@ -307,46 +342,62 @@ impl EnrolmentIndex {
 }
 
 /// The read checks for one entry (see [`EnrolmentIndex::checked`]).
-fn check_entry(key: &str, entry: &Enrolment) -> Result<(), KeyfileError> {
-    check_entry_with_uid(key, entry, effective_uid())
+fn check_entry(
+    key: &str,
+    entry: &Enrolment,
+    policy: &KeyStoragePolicy,
+) -> Result<(), KeyfileError> {
+    check_entry_with_uid(key, entry, policy, effective_uid())
 }
 
 /// [`check_entry`] against an explicit owner uid (the seam the tests drive).
 pub(crate) fn check_entry_with_uid(
     key: &str,
     entry: &Enrolment,
+    policy: &KeyStoragePolicy,
     uid: u32,
 ) -> Result<(), KeyfileError> {
+    use std::os::unix::fs::MetadataExt;
     let dir = entry.dir.as_path();
-    match fs::symlink_metadata(dir) {
+    let found = if policy.refuse_symlinks {
+        fs::symlink_metadata(dir)
+    } else {
+        fs::metadata(dir)
+    };
+    match found {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(mismatch(key, EnrolmentCheck::DirMissing));
         }
         Err(error) => return Err(crate::error::io(dir, error)),
         Ok(meta) => {
-            if !meta.is_dir() || std::os::unix::fs::MetadataExt::mode(&meta) & 0o077 != 0 {
-                return Err(mismatch(key, EnrolmentCheck::DirInsecure));
+            let is_symlink = meta.file_type().is_symlink();
+            // No directory is there: reported as missing.
+            if !meta.is_dir() && !is_symlink {
+                return Err(mismatch(key, EnrolmentCheck::DirMissing));
             }
-            if !owned_by(std::os::unix::fs::MetadataExt::uid(&meta), uid) {
-                return Err(mismatch(key, EnrolmentCheck::DirOwner));
+            let facts = EntryFacts {
+                is_symlink,
+                mode: meta.mode(),
+                uid: meta.uid(),
+            };
+            match policy.refusal(&facts, uid) {
+                None => {}
+                Some(Refusal::Symlink | Refusal::Loose) => {
+                    return Err(mismatch(key, EnrolmentCheck::DirInsecure))
+                }
+                Some(Refusal::OtherOwner) => return Err(mismatch(key, EnrolmentCheck::DirOwner)),
             }
         }
     }
-    let agent_id = files::read_principal_id(dir)?;
+    let agent_id = files::read_principal_id_in(dir, policy)?;
     if agent_id != entry.principal_id {
         return Err(mismatch(key, EnrolmentCheck::PrincipalId));
     }
-    let delegation = crate::files::read_delegation(dir)?;
+    let delegation = crate::files::read_delegation_in(dir, policy)?;
     if thumbprint_of(&delegation).as_deref() != Some(entry.device_key_id.as_str()) {
         return Err(mismatch(key, EnrolmentCheck::DeviceKeyId));
     }
     Ok(())
-}
-
-/// Whether a directory owned by `uid` is owned by `owner`. Crate seam for the
-/// DirOwner check, so tests can exercise it without changing real owners.
-pub(crate) fn owned_by(dir_uid: u32, owner: u32) -> bool {
-    dir_uid == owner
 }
 
 /// The thumbprint of `delegation.delegated`, when it is a valid key.
@@ -361,7 +412,7 @@ fn thumbprint_of(delegation: &pb::KeyDelegation) -> Option<String> {
 pub fn enrolment_for(dir: &Path, endpoint: Option<String>) -> Result<Enrolment, KeyfileError> {
     let dir = std::path::absolute(dir).map_err(|e| crate::error::io(dir, e))?;
     let dir = dir.as_path();
-    private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default())?;
+    private_fs::check_private_dir(dir, &KeyStoragePolicy::default())?;
     let principal_id = files::read_principal_id(dir)?;
     let delegation = crate::files::read_delegation(dir)?;
     let device_key_id = thumbprint_of(&delegation).ok_or(KeyfileError::DelegationMismatch)?;
@@ -386,25 +437,40 @@ mod tests {
         assert!(check_key(&"a".repeat(129)).is_err());
     }
 
-    #[test]
-    fn dir_owner_seam_refuses_other_uid() {
-        let uid = effective_uid();
-        assert!(owned_by(uid, uid));
-        assert!(!owned_by(uid, uid.wrapping_add(1)));
+    fn entry_in(dir: &Path) -> Enrolment {
+        Enrolment {
+            principal_id: identity_crypto::principal_id(&crate::generate()),
+            device_key_id: "x".into(),
+            dir: dir.to_path_buf(),
+            endpoint: None,
+        }
     }
 
     #[test]
-    fn check_entry_refuses_a_dir_owned_by_another_uid() {
+    fn check_entry_accepts_a_dir_owned_by_another_uid_by_default() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let entry = Enrolment {
-            principal_id: identity_crypto::principal_id(&crate::generate()),
-            device_key_id: "x".into(),
-            dir: dir.path().to_path_buf(),
-            endpoint: None,
+        let entry = entry_in(dir.path());
+        let other = effective_uid().wrapping_add(1);
+        // Past the directory check the entry fails on the missing agent_id.
+        let err = check_entry_with_uid("k", &entry, &KeyStoragePolicy::default(), other)
+            .unwrap_err();
+        assert!(matches!(err, KeyfileError::Missing(_)), "{err:?}");
+    }
+
+    #[test]
+    fn check_entry_refuses_a_dir_owned_by_another_uid_with_refuse_other_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let entry = entry_in(dir.path());
+        let policy = KeyStoragePolicy {
+            refuse_other_owner: true,
+            ..Default::default()
         };
-        let err = check_entry_with_uid("k", &entry, effective_uid().wrapping_add(1)).unwrap_err();
+        let err = check_entry_with_uid("k", &entry, &policy, effective_uid().wrapping_add(1))
+            .unwrap_err();
         assert!(
             matches!(
                 err,

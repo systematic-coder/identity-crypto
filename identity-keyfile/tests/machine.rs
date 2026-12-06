@@ -280,7 +280,7 @@ fn index_concurrent_enrol_keeps_all() {
 }
 
 #[test]
-fn index_entry_checks() {
+fn index_entry_checks_with_the_flags() {
     let (parent, machine) = machine();
     let o = owner();
     let enrol = |key: &str, dir: &Path| {
@@ -301,6 +301,12 @@ fn index_entry_checks() {
     enrol("loose", &loose);
     fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).unwrap();
     let index = EnrolmentIndex::read(&machine).unwrap();
+    assert!(index.checked("loose").unwrap().is_some(), "accepted by default");
+    let strict = machine.clone().with_storage_policy(KeyStoragePolicy {
+        refuse_group_or_other_access: true,
+        ..Default::default()
+    });
+    let index = EnrolmentIndex::read(&strict).unwrap();
     mismatch(index.checked("loose"), "loose", EnrolmentCheck::DirInsecure);
 
     // Directory replaced by a symlink to a private directory.
@@ -311,6 +317,12 @@ fn index_entry_checks() {
     fs::rename(&linked, &moved).unwrap();
     symlink(&moved, &linked).unwrap();
     let index = EnrolmentIndex::read(&machine).unwrap();
+    assert!(index.checked("linked").unwrap().is_some(), "accepted by default");
+    let no_links = machine.clone().with_storage_policy(KeyStoragePolicy {
+        refuse_symlinks: true,
+        ..Default::default()
+    });
+    let index = EnrolmentIndex::read(&no_links).unwrap();
     mismatch(
         index.checked("linked"),
         "linked",
@@ -443,17 +455,63 @@ fn index_entry_pointing_at_legacy_dir_loads() {
 }
 
 #[test]
-fn index_loose_file_refused() {
+fn index_0644_file_is_read_by_default() {
     let (parent, machine) = machine();
     let dir = parent.path().join("a");
     identity(&dir);
     EnrolmentIndex::enrol(&machine, "grorg", entry(&dir), &owner()).unwrap();
     let path: PathBuf = machine.path().join(ENROLMENTS_FILE);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(EnrolmentIndex::read(&machine).unwrap().checked("grorg").unwrap().is_some());
+}
+
+#[test]
+fn index_loose_file_refused_with_the_flag() {
+    let (parent, machine) = machine();
+    let dir = parent.path().join("a");
+    identity(&dir);
+    EnrolmentIndex::enrol(&machine, "grorg", entry(&dir), &owner()).unwrap();
+    let path: PathBuf = machine.path().join(ENROLMENTS_FILE);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let strict = machine.with_storage_policy(KeyStoragePolicy {
+        refuse_group_or_other_access: true,
+        ..Default::default()
+    });
     assert!(matches!(
-        EnrolmentIndex::read(&machine),
+        EnrolmentIndex::read(&strict),
         Err(KeyfileError::InsecureFile(_))
     ));
+}
+
+#[test]
+fn an_entry_that_is_a_file_is_dir_missing_under_any_policy() {
+    let (parent, machine) = machine();
+    let dir = parent.path().join("a");
+    identity(&dir);
+    EnrolmentIndex::enrol(&machine, "grorg", entry(&dir), &owner()).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    fs::write(&dir, b"not a dir").unwrap();
+    for policy in [KeyStoragePolicy::default(), KeyStoragePolicy::all()] {
+        let index = EnrolmentIndex::read(&machine.clone().with_storage_policy(policy)).unwrap();
+        mismatch(index.checked("grorg"), "grorg", EnrolmentCheck::DirMissing);
+    }
+}
+
+#[test]
+fn an_empty_index_keeps_the_machines_policy() {
+    let parent = tempfile::tempdir().unwrap();
+    let policy = KeyStoragePolicy { refuse_symlinks: true, ..Default::default() };
+    // Missing machine dir, then an existing dir without an index file.
+    let missing = MachineDir::at(parent.path().join("nope")).with_storage_policy(policy);
+    assert_eq!(missing.storage_policy(), policy);
+    let empty = EnrolmentIndex::read(&missing).unwrap();
+    assert_eq!(empty.services().count(), 0);
+    let no_file = MachineDir::at(parent.path().join("m")).with_storage_policy(policy);
+    fs::create_dir(no_file.path()).unwrap();
+    let empty2 = EnrolmentIndex::read(&no_file).unwrap();
+    assert_ne!(empty, EnrolmentIndex::default().clone(), "carries the policy");
+    assert_ne!(empty2, EnrolmentIndex::default());
+    assert_eq!(empty, empty2);
 }
 
 #[test]
