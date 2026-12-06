@@ -148,25 +148,100 @@ identity_dir = \"/tmp/identity\"\
     );
 }
 
+const LOOSE_POLICY: &str = "\n[storage_policy]\nrefuse_group_or_other_access = true\n";
+const LINK_POLICY: &str = "\n[storage_policy]\nrefuse_symlinks = true\n";
+
+fn config_with(extra: &str) -> String {
+    format!("{}{extra}", base_with_limits())
+}
+
 #[test]
-fn load_refuses_symlink() {
-    let dir = tempfile::tempdir().unwrap();
-    let real = write_config(dir.path(), "real.toml", &base_with_limits(), 0o600);
-    let link = dir.path().join("link.toml");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
+fn absent_storage_policy_is_all_off() {
+    let cfg = Config::parse(BASE).unwrap();
     assert_eq!(
-        CodedError::code(&Config::load(&link).unwrap_err()),
+        cfg.storage_policy,
+        identity_keyfile::KeyStoragePolicy::default()
+    );
+}
+
+#[test]
+fn storage_policy_table_sets_its_flags() {
+    let cfg = Config::parse(&format!("{BASE}{LOOSE_POLICY}")).unwrap();
+    assert!(cfg.storage_policy.refuse_group_or_other_access);
+    assert!(!cfg.storage_policy.refuse_symlinks);
+}
+
+#[test]
+fn storage_policy_unknown_key_is_refused() {
+    let err = Config::parse(&format!("{BASE}\n[storage_policy]\nrefuse_all = true\n")).unwrap_err();
+    assert_eq!(
+        CodedError::code(&err),
         "identity.request_signer.config_invalid"
     );
 }
 
 #[test]
-fn load_refuses_world_readable_file() {
+fn load_accepts_a_symlinked_config_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = write_config(dir.path(), "real.toml", &base_with_limits(), 0o600);
+    let link = dir.path().join("link.toml");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    Config::load(&link).unwrap();
+}
+
+#[test]
+fn load_accepts_a_0644_config_by_default() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_config(dir.path(), "wide.toml", &base_with_limits(), 0o644);
+    Config::load(&path).unwrap();
+}
+
+#[test]
+fn load_refuses_a_symlinked_config_when_its_policy_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = write_config(dir.path(), "real.toml", &config_with(LINK_POLICY), 0o600);
+    let link = dir.path().join("link.toml");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let err = Config::load(&link).unwrap_err();
     assert_eq!(
-        CodedError::code(&Config::load(&path).unwrap_err()),
-        "identity.request_signer.config_invalid"
+        err.to_string(),
+        "the configuration is invalid: config must not be a symlink"
+    );
+}
+
+#[test]
+fn load_refuses_a_0644_config_when_its_policy_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_config(dir.path(), "wide.toml", &config_with(LOOSE_POLICY), 0o644);
+    let err = Config::load(&path).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the configuration is invalid: config file must be readable only by its owner"
+    );
+}
+
+#[test]
+fn load_accepts_an_own_file_with_refuse_other_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_config(
+        dir.path(),
+        "mine.toml",
+        &config_with("\n[storage_policy]\nrefuse_other_owner = true\n"),
+        0o600,
+    );
+    Config::load(&path).unwrap();
+}
+
+#[test]
+fn a_fifo_config_is_refused_not_hung() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("fifo.toml");
+    let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let err = Config::load(&fifo).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the configuration is invalid: config must be a regular file"
     );
 }
 
@@ -195,7 +270,7 @@ fn load_accepts_owner_only_file() {
 fn load_error_never_echoes_file_content() {
     const MARKER: &str = "SECRET-MARKER-p256-do-not-leak-7f3a";
     let dir = tempfile::tempdir().unwrap();
-    // Bad TOML carrying a marker, and also a world-readable one.
+    // Bad TOML carrying a marker, at two modes.
     for mode in [0o600, 0o644] {
         let path = write_config(
             dir.path(),

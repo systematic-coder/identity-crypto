@@ -34,24 +34,29 @@ impl KeyStoragePolicy {
 }
 
 /// What the OS says about one directory entry.
-pub(crate) struct EntryFacts {
+pub struct EntryFacts {
+    /// The entry itself is a symlink (looked at without following it).
     pub is_symlink: bool,
+    /// The mode bits.
     pub mode: u32,
+    /// The owner uid.
     pub uid: u32,
 }
 
 /// Why a policy refused an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
+#[non_exhaustive]
+pub enum Refusal {
     Symlink,
     Loose,
     OtherOwner,
 }
 
 impl KeyStoragePolicy {
-    /// The single decision function: the first flag that applies, in the order
-    /// symlink, loose mode, other owner.
-    pub(crate) fn refusal(&self, facts: &EntryFacts, euid: u32) -> Option<Refusal> {
+    /// The single decision function, shared with identity-request-signer: the
+    /// first flag that applies, in the order symlink, loose mode, other owner.
+    /// `euid` is the effective uid the owner is compared with.
+    pub fn refusal(&self, facts: &EntryFacts, euid: u32) -> Option<Refusal> {
         if self.refuse_symlinks && facts.is_symlink {
             Some(Refusal::Symlink)
         } else if self.refuse_group_or_other_access && facts.mode & 0o077 != 0 {

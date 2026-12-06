@@ -1,8 +1,9 @@
 //! Configuration: a private TOML file.
 
 use crate::error::SignerError;
+use identity_keyfile::{EntryFacts, KeyStoragePolicy, Refusal};
 use serde::Deserialize;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
@@ -10,40 +11,89 @@ const DEFAULT_MAX_BODY: usize = 4_194_304;
 const DEFAULT_MAX_LINE_BYTES: usize = 5_800_000;
 const DEFAULT_READ_TIMEOUT_SECS: u64 = 5;
 
-/// Reads a private TOML file: refuses a symlink, any group/other permission
-/// bit, a file over 1 MiB, non-UTF-8 content and a TOML syntax error, always
-/// with a fixed message that never echoes file content. Returns the parsed
-/// table with any sections it contains.
-pub fn read_private_toml(path: &Path) -> Result<toml::Table, SignerError> {
-    if std::fs::symlink_metadata(path)
-        .map_err(|_| SignerError::ConfigInvalid(String::from("cannot read config")))?
+fn invalid(text: &str) -> SignerError {
+    SignerError::ConfigInvalid(String::from(text))
+}
+
+/// What the OS says about the config file, taken from the opened handle (mode
+/// and owner) and from the path (symlink).
+struct FileFacts {
+    is_symlink: bool,
+    mode: u32,
+    uid: u32,
+}
+
+/// Opens `path` (following a link, never blocking on a FIFO), refuses a
+/// non-regular file and one over 1 MiB, reads from the open handle, and parses
+/// the bytes. Fixed messages only: nothing from the file is ever echoed. No
+/// policy is applied here.
+fn read_toml_file(path: &Path) -> Result<(toml::Table, FileFacts), SignerError> {
+    use std::io::Read;
+    let is_symlink = std::fs::symlink_metadata(path)
+        .map_err(|_| invalid("cannot read config"))?
         .file_type()
-        .is_symlink()
-    {
-        return Err(SignerError::ConfigInvalid(String::from(
-            "config must not be a symlink",
-        )));
+        .is_symlink();
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| invalid("cannot read config"))?;
+    let meta = file.metadata().map_err(|_| invalid("cannot read config"))?;
+    if !meta.is_file() {
+        return Err(invalid("config must be a regular file"));
     }
-    let file = std::fs::File::open(path)
-        .map_err(|_| SignerError::ConfigInvalid(String::from("cannot read config")))?;
-    let meta = file
-        .metadata()
-        .map_err(|_| SignerError::ConfigInvalid(String::from("cannot read config")))?;
     if meta.len() > MAX_CONFIG_BYTES {
-        return Err(SignerError::ConfigInvalid(String::from(
-            "config file is too large",
-        )));
+        return Err(invalid("config file is too large"));
     }
-    if meta.permissions().mode() & 0o077 != 0 {
-        return Err(SignerError::ConfigInvalid(String::from(
-            "config file must be readable only by its owner",
-        )));
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| invalid("cannot read config"))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(invalid("config file is too large"));
     }
-    let bytes = std::fs::read(path)
-        .map_err(|_| SignerError::ConfigInvalid(String::from("cannot read config")))?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| SignerError::ConfigInvalid(String::from("config is not valid UTF-8")))?;
-    toml::from_str(&text).map_err(|_| SignerError::ConfigInvalid(String::from("invalid config")))
+    let text = String::from_utf8(bytes).map_err(|_| invalid("config is not valid UTF-8"))?;
+    let table = toml::from_str(&text).map_err(|_| invalid("invalid config"))?;
+    Ok((
+        table,
+        FileFacts {
+            is_symlink,
+            mode: meta.mode(),
+            uid: meta.uid(),
+        },
+    ))
+}
+
+/// Applies `policy` to the config file's facts. The one decision function is
+/// identity-keyfile's; this only chooses the fixed texts.
+fn apply_policy(facts: &FileFacts, policy: &KeyStoragePolicy) -> Result<(), SignerError> {
+    let facts = EntryFacts {
+        is_symlink: facts.is_symlink,
+        mode: facts.mode,
+        uid: facts.uid,
+    };
+    match policy.refusal(&facts, identity_keyfile::private_fs::effective_uid()) {
+        None => Ok(()),
+        Some(Refusal::Symlink) => Err(invalid("config must not be a symlink")),
+        Some(Refusal::Loose) => Err(invalid("config file must be readable only by its owner")),
+        Some(Refusal::OtherOwner) => Err(invalid("config file must be owned by the running user")),
+        Some(_) => Err(invalid("config file is refused by the storage policy")),
+    }
+}
+
+/// Reads a TOML file: a non-regular file, a file over 1 MiB, non-UTF-8 content
+/// and a TOML syntax error are refused, always with a fixed message that never
+/// echoes file content. Under `policy` it also refuses a symlink, group or
+/// other permission bits, and another owner, each only when that flag is on.
+/// Returns the parsed table with any sections it contains.
+pub fn read_private_toml(
+    path: &Path,
+    policy: &KeyStoragePolicy,
+) -> Result<toml::Table, SignerError> {
+    let (table, facts) = read_toml_file(path)?;
+    apply_policy(&facts, policy)?;
+    Ok(table)
 }
 
 fn default_max_body() -> usize {
@@ -74,6 +124,11 @@ pub struct Config {
     max_line_bytes: usize,
     #[serde(default = "default_read_timeout_secs")]
     read_timeout_secs: u64,
+    /// Which OS-level checks the signer applies. Absent: all off. A config
+    /// that others can write can switch these checks off; they guard against
+    /// accidents, not against a writer of the config.
+    #[serde(default)]
+    pub storage_policy: KeyStoragePolicy,
 }
 
 impl Config {
@@ -83,9 +138,13 @@ impl Config {
         Self::from_table(table)
     }
 
+    /// Reads the config file. The file's own `[storage_policy]` is applied to
+    /// the file itself (symlink, mode, owner) after it parsed.
     pub fn load(path: &Path) -> Result<Config, SignerError> {
-        let table = read_private_toml(path)?;
-        Self::from_table(table)
+        let (table, facts) = read_toml_file(path)?;
+        let config = Self::from_table(table)?;
+        apply_policy(&facts, &config.storage_policy)?;
+        Ok(config)
     }
 
     /// Builds a config from a parsed table, refusing unknown keys exactly as

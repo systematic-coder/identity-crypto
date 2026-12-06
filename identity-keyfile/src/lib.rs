@@ -21,7 +21,7 @@ pub use files::{
     write_delegation, write_duo, write_history, write_principal_id, write_rotations, AGENT_ID_FILE,
     DELEGATION_FILE, DEVICE_FILE, HISTORY_FILE, LOCK_FILE, ROOT_FILE, ROTATIONS_FILE,
 };
-pub use storage_policy::KeyStoragePolicy;
+pub use storage_policy::{EntryFacts, KeyStoragePolicy, Refusal};
 pub use keys::is_device_only;
 pub use keys::{device_keys_at, read_principal, DeviceKeys, DevicePublic, IdentityKeys};
 pub use keys_home::KeysHome;
