@@ -29,16 +29,18 @@ struct FileFacts {
 /// policy is applied here.
 fn read_toml_file(path: &Path) -> Result<(toml::Table, FileFacts), SignerError> {
     use std::io::Read;
-    let is_symlink = std::fs::symlink_metadata(path)
-        .map_err(|_| invalid("cannot read config"))?
-        .file_type()
-        .is_symlink();
+    let link_meta =
+        std::fs::symlink_metadata(path).map_err(|_| invalid("cannot read config"))?;
+    let is_symlink = link_meta.file_type().is_symlink();
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .map_err(|_| invalid("cannot read config"))?;
     let meta = file.metadata().map_err(|_| invalid("cannot read config"))?;
+    if swapped_since_lstat(&link_meta, &meta) {
+        return Err(invalid("config file changed while it was being opened"));
+    }
     if !meta.is_file() {
         return Err(invalid("config must be a regular file"));
     }
@@ -63,6 +65,15 @@ fn read_toml_file(path: &Path) -> Result<(toml::Table, FileFacts), SignerError> 
             uid: meta.uid(),
         },
     ))
+}
+
+/// True when the path was not a symlink at lstat time but the opened handle is
+/// a different file (device or inode differ): the path was swapped between the
+/// two calls, so the symlink fact would not describe what was read. A symlink
+/// at lstat time is reported by `is_symlink` and left to the policy.
+fn swapped_since_lstat(link_meta: &std::fs::Metadata, handle_meta: &std::fs::Metadata) -> bool {
+    !link_meta.file_type().is_symlink()
+        && (link_meta.dev() != handle_meta.dev() || link_meta.ino() != handle_meta.ino())
 }
 
 /// Applies `policy` to the config file's facts. The one decision function is
@@ -212,6 +223,28 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_swapped_between_lstat_and_open_is_detected() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        std::fs::write(&a, "x").unwrap();
+        std::fs::write(&b, "x").unwrap();
+        let (ma, mb) = (
+            std::fs::symlink_metadata(&a).unwrap(),
+            std::fs::symlink_metadata(&b).unwrap(),
+        );
+        assert!(swapped_since_lstat(&ma, &mb));
+        assert!(!swapped_since_lstat(&ma, &ma));
+        // A symlink at lstat time is the policy's business, not a swap.
+        let link = dir.path().join("l");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        assert!(!swapped_since_lstat(
+            &std::fs::symlink_metadata(&link).unwrap(),
+            &ma
+        ));
+    }
 
     #[test]
     fn another_owner_is_refused_with_refuse_other_owner() {
