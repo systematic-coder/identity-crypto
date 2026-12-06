@@ -68,12 +68,21 @@ fn read_toml_file(path: &Path) -> Result<(toml::Table, FileFacts), SignerError> 
 /// Applies `policy` to the config file's facts. The one decision function is
 /// identity-keyfile's; this only chooses the fixed texts.
 fn apply_policy(facts: &FileFacts, policy: &KeyStoragePolicy) -> Result<(), SignerError> {
+    apply_policy_as(facts, policy, identity_keyfile::private_fs::effective_uid())
+}
+
+/// [`apply_policy`] against an explicit effective uid (the seam the tests drive).
+fn apply_policy_as(
+    facts: &FileFacts,
+    policy: &KeyStoragePolicy,
+    euid: u32,
+) -> Result<(), SignerError> {
     let facts = EntryFacts {
         is_symlink: facts.is_symlink,
         mode: facts.mode,
         uid: facts.uid,
     };
-    match policy.refusal(&facts, identity_keyfile::private_fs::effective_uid()) {
+    match policy.refusal(&facts, euid) {
         None => Ok(()),
         Some(Refusal::Symlink) => Err(invalid("config must not be a symlink")),
         Some(Refusal::Loose) => Err(invalid("config file must be readable only by its owner")),
@@ -197,5 +206,30 @@ impl Config {
 
     pub fn read_timeout_secs(&self) -> u64 {
         self.read_timeout_secs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_owner_is_refused_with_refuse_other_owner() {
+        let facts = FileFacts {
+            is_symlink: false,
+            mode: 0o600,
+            uid: 501,
+        };
+        let policy = KeyStoragePolicy {
+            refuse_other_owner: true,
+            ..Default::default()
+        };
+        let err = apply_policy_as(&facts, &policy, 502).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the configuration is invalid: config file must be owned by the running user"
+        );
+        apply_policy_as(&facts, &policy, 501).unwrap();
+        apply_policy_as(&facts, &KeyStoragePolicy::default(), 502).unwrap();
     }
 }
