@@ -7,8 +7,8 @@
 use identity_crypto::testkit::{Principal, DAY, DOC_TYPE, T0};
 use identity_crypto::{document_id, pb, sign_document, AuthorityChain, DocumentDraft};
 use identity_keyfile::{
-    Accepted, DocumentError, DocumentLoader, KeyfileError, LoaderConfig, Reload, StateWrite,
-    MAX_DOCUMENT_BYTES,
+    Accepted, DocumentError, DocumentLoader, KeyStoragePolicy, KeyfileError, LoaderConfig, Reload,
+    StateWrite, MAX_DOCUMENT_BYTES,
 };
 use prost::Message;
 use std::fs;
@@ -163,7 +163,7 @@ fn loader_state_corrupt_refuses() {
 }
 
 #[test]
-fn loader_state_loose_refuses() {
+fn loader_state_0644_is_read_by_default() {
     let env = Env::new();
     let doc = env.put(3, "x");
     let good = format!(
@@ -173,11 +173,55 @@ fn loader_state_loose_refuses() {
     );
     write_state(&env, good.as_bytes(), 0o644);
     let l = env.loader();
-    assert!(matches!(
-        refused(l.reload(NOW)),
-        DocumentError::StateCorrupt { .. }
-    ));
+    assert!(matches!(l.reload(NOW), Reload::Loaded { .. }));
+    assert!(l.current(NOW).is_some());
+}
+
+#[test]
+fn loader_state_0644_refuses_with_the_flag() {
+    let env = Env::new();
+    let doc = env.put(3, "x");
+    let good = format!(
+        r#"{{"version":1,"document_type":"{}","highest_version":2,"document_id":"{}"}}"#,
+        DOC_TYPE,
+        hex(&document_id(&doc).unwrap())
+    );
+    write_state(&env, good.as_bytes(), 0o644);
+    let l = env.loader().storage_policy(KeyStoragePolicy {
+        refuse_group_or_other_access: true,
+        ..Default::default()
+    });
+    match refused(l.reload(NOW)) {
+        DocumentError::StateCorrupt { reason, .. } => {
+            assert_eq!(reason, "state file mode is not 0600 or 0400")
+        }
+        other => panic!("{other:?}"),
+    }
     assert!(l.current(NOW).is_none());
+}
+
+#[test]
+fn loader_state_other_owner_refuses_with_the_flag() {
+    if unsafe { libc::geteuid() } == 0 {
+        println!("SKIPPED loader_state_other_owner_refuses_with_the_flag: running as root");
+        return;
+    }
+    let env = Env::new();
+    env.put(3, "x");
+    // A root-owned, readable file stands in for a state file of another owner.
+    let mut config = env.config();
+    config.state_path = PathBuf::from("/etc/hosts");
+    let decode = |b: &[u8]| String::from_utf8(b.to_vec()).map_err(|e| e.to_string());
+    let strict = DocumentLoader::new(config, decode).storage_policy(KeyStoragePolicy {
+        refuse_other_owner: true,
+        ..Default::default()
+    });
+    match refused(strict.reload(NOW)) {
+        DocumentError::StateCorrupt { reason, .. } => {
+            assert_eq!(reason, "state file is owned by another user")
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -470,14 +514,33 @@ fn loader_state_refusals_and_recovery() {
 }
 
 #[test]
-fn loader_state_symlink_refused() {
+fn loader_state_symlink_is_followed_by_default() {
+    let env = Env::new();
+    let doc = env.put(3, "x");
+    let target = env.state_dir.join("real.json");
+    let text = good_state(2, &hex(&document_id(&doc).unwrap()));
+    fs::write(&target, &text).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&target, env.state_path()).unwrap();
+    let l = env.loader();
+    assert!(matches!(l.reload(NOW), Reload::Loaded { .. }));
+    // The state write never replaces the link: it reports a failure instead.
+    assert!(fs::symlink_metadata(env.state_path()).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read(&target).unwrap(), text.as_bytes());
+}
+
+#[test]
+fn loader_state_symlink_refused_with_the_flag() {
     let env = Env::new();
     let doc = env.put(3, "x");
     let target = env.state_dir.join("real.json");
     fs::write(&target, good_state(2, &hex(&document_id(&doc).unwrap()))).unwrap();
     fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
     std::os::unix::fs::symlink(&target, env.state_path()).unwrap();
-    let l = env.loader();
+    let l = env.loader().storage_policy(KeyStoragePolicy {
+        refuse_symlinks: true,
+        ..Default::default()
+    });
     let r = l.reload(NOW);
     assert!(
         matches!(r, Reload::Refused(DocumentError::StateCorrupt { .. })),

@@ -8,13 +8,15 @@
 //! State file format (mode 0600, read with the private-file reader):
 //! `{"version":1,"document_type":"…","highest_version":N,"document_id":"<64 lowercase hex>"}`.
 //! A missing state file means first boot. A corrupt, wrong-version,
-//! wrong-type, bad-hex, loose-mode or wrong-owner state file refuses every
-//! reload until it is fixed.
+//! wrong-type or bad-hex state file refuses every reload until it is fixed.
+//! A loose-mode, wrong-owner or symlinked state file does so only when the
+//! loader's `storage_policy` says so (default: it is read).
 //!
 //! Owner reset: delete the state file. That deliberately forgets the
 //! high-water mark and is documented in this module and the README.
 
 use crate::error::KeyfileError;
+use crate::storage_policy::KeyStoragePolicy;
 use crate::private_fs::{read_private_file, read_regular_file, write_private_atomic};
 use identity_crypto::{
     check_document_time, pb, verify_signed_document, AuthorityChain, VerifiedDocument,
@@ -59,6 +61,7 @@ pub struct DocumentLoader<T> {
     successor: Option<Successor>,
     structure: Option<Structure<T>>,
     max_lifetime: Option<i64>,
+    storage_policy: KeyStoragePolicy,
     inner: Mutex<Inner<T>>,
 }
 
@@ -139,6 +142,7 @@ impl<T: Send + Sync + 'static> DocumentLoader<T> {
             successor: None,
             structure: None,
             max_lifetime: None,
+            storage_policy: KeyStoragePolicy::default(),
             inner: Mutex::new(Inner {
                 highest: None,
                 current: None,
@@ -162,6 +166,13 @@ impl<T: Send + Sync + 'static> DocumentLoader<T> {
     /// Refuses documents whose validity window is longer than `seconds`.
     pub fn max_lifetime(mut self, seconds: i64) -> Self {
         self.max_lifetime = Some(seconds);
+        self
+    }
+
+    /// Applies `policy` to the document and state files it reads (default: no
+    /// OS checks; the state file is still written 0600).
+    pub fn storage_policy(mut self, policy: KeyStoragePolicy) -> Self {
+        self.storage_policy = policy;
         self
     }
 
@@ -199,7 +210,7 @@ impl<T: Send + Sync + 'static> DocumentLoader<T> {
         let state = self.read_state()?;
         let highest = max_accepted(inner.highest, state.as_ref().map(|s| s.accepted));
 
-        let bytes = read_regular_file(&self.config.document_path, MAX_DOCUMENT_BYTES, &crate::KeyStoragePolicy::default())
+        let bytes = read_regular_file(&self.config.document_path, MAX_DOCUMENT_BYTES, &self.storage_policy)
             .map_err(DocumentError::Read)?;
         let signed = pb::SignedDocument::decode(bytes.as_slice())
             .map_err(|e| DocumentError::Malformed(e.to_string()))?;
@@ -287,7 +298,7 @@ impl<T: Send + Sync + 'static> DocumentLoader<T> {
 
     fn read_state(&self) -> Result<Option<StoredState>, DocumentError> {
         let path = &self.config.state_path;
-        let bytes = match read_private_file(path, MAX_STATE_BYTES, &crate::KeyStoragePolicy::default()) {
+        let bytes = match read_private_file(path, MAX_STATE_BYTES, &self.storage_policy) {
             Ok(bytes) => bytes,
             Err(KeyfileError::Missing(_)) => return Ok(None),
             Err(error) => {
