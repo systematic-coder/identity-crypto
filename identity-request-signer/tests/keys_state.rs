@@ -443,15 +443,3 @@ fn a_fifo_delegation_does_not_hang_refresh() {
     let _ = state.status();
     assert!(sink.contains("could not be read or parsed"));
 }
-
-#[test]
-fn the_root_key_is_refused_under_any_policy() {
-    let dir = device_only_dir(T0, 86_400);
-    let device = device_of(dir.path());
-    for _policy in [KeyStoragePolicy::default(), KeyStoragePolicy::all()] {
-        assert!(matches!(
-            DeviceState::refuse_root_key(&device, &device),
-            Err(SignerError::RootKey)
-        ));
-    }
-}

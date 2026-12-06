@@ -212,3 +212,29 @@ fn server_new_as_root_is_refused_with_refuse_running_as_root_before_any_key_is_r
         result.err()
     );
 }
+
+#[test]
+fn the_root_key_is_refused_under_any_policy() {
+    let rooted = build_genesis_device_dir();
+    let socket = rooted.path().join("unused.sock");
+    let config = config_for(rooted.path(), &socket, Some(SERVER));
+    for policy in [
+        identity_keyfile::KeyStoragePolicy::default(),
+        identity_keyfile::KeyStoragePolicy::all(),
+    ] {
+        let clock: Arc<dyn Clock> = TestClock::new(T0);
+        let result = DeviceState::load(
+            rooted.path(),
+            &config.expected_principal,
+            &[],
+            &policy,
+            clock,
+            LogSink::new().sink(),
+        );
+        assert!(
+            matches!(result, Err(SignerError::RootKey)),
+            "got {:?}",
+            result.as_ref().map(|_| ())
+        );
+    }
+}
