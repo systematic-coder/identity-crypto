@@ -200,7 +200,7 @@ State cases:
 - **Missing:** first boot. There is no high-water mark yet.
 - **Corrupt, wrong version, wrong document type, bad hex id, not a regular
   file, or too large** (and, only when the loader's `storage_policy` says so,
-  loose mode, wrong owner or a symlink):** `StateCorrupt`. Every reload is
+  loose mode, wrong owner or a symlink): `StateCorrupt`. Every reload is
   refused until the file is fixed, and nothing is in force.
 - **Unwritable:** the document is installed, and the result is
   `StateWrite::Failed(error)`. The in-memory high-water mark is kept, so the

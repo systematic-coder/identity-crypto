@@ -4,18 +4,39 @@
 use std::fs;
 use std::path::Path;
 
-/// Source files allowed to name the policy errors: the definition, the
-/// primitives that map a refusal, the enrolment check, and the loader's reason
-/// table (which only matches on them).
-const ALLOWED: [&str; 4] = [
-    "error.rs",
-    "private_fs.rs",
-    "machine.rs",
-    "document_loader.rs",
+/// Files that define the policy errors: scanned by nobody.
+const DEFINITION: &str = "error.rs";
+
+/// The only functions that may name the policy errors: the ones that map a
+/// `Refusal` to an error, the enrolment check, and the loader's reason table
+/// (which only matches on them). Any other function in any file is scanned.
+const MAPPING_FUNCTIONS: [(&str, &str); 5] = [
+    ("private_fs.rs", "check_private_dir_with_uid"),
+    ("private_fs.rs", "open_for_read"),
+    ("private_fs.rs", "file_refusal"),
+    ("machine.rs", "check_entry_with_uid"),
+    ("document_loader.rs", "state_reason"),
 ];
 
 fn non_test_part(text: &str) -> &str {
-    text.split("#[cfg(test)]").next().unwrap()
+    text.split("\n#[cfg(test)]").next().unwrap()
+}
+
+/// `text` without the bodies of the named top-level functions.
+fn without_functions(file: &str, text: &str) -> String {
+    let mut rest = text.to_string();
+    for (name, function) in MAPPING_FUNCTIONS {
+        if name != file {
+            continue;
+        }
+        let start = rest
+            .find(&format!("\nfn {function}("))
+            .or_else(|| rest.find(&format!("\npub fn {function}(")).or_else(|| rest.find(&format!("\npub(crate) fn {function}("))))
+            .unwrap_or_else(|| panic!("{file}: no top-level fn {function}"));
+        let end = start + rest[start..].find("\n}\n").expect("function end") + 3;
+        rest.replace_range(start..end, "");
+    }
+    rest
 }
 
 #[test]
@@ -36,14 +57,15 @@ fn only_the_policy_produces_policy_errors() {
         }
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         checked += 1;
-        if ALLOWED.contains(&name.as_str()) {
+        if name == DEFINITION {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();
+        let scanned = without_functions(&name, non_test_part(&text));
         for needle in &needles {
             assert!(
-                !non_test_part(&text).contains(needle.as_str()),
-                "{name} names {needle}: a policy error must come from the policy decision"
+                !scanned.contains(needle.as_str()),
+                "{name} names {needle}: a policy error must be built where a refusal is mapped"
             );
         }
     }
