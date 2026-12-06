@@ -70,7 +70,7 @@ impl MachineDir {
 
     /// Creates the directory (mode 0700) when missing, then checks it.
     pub fn ensure(&self) -> Result<(), KeyfileError> {
-        private_fs::create_private_dir(&self.path)
+        private_fs::create_private_dir(&self.path, &crate::KeyStoragePolicy::default())
     }
 }
 
@@ -203,7 +203,7 @@ impl EnrolmentIndex {
 
     fn read_locked(machine: &MachineDir) -> Result<Self, KeyfileError> {
         let path = index_path(machine);
-        let bytes = match private_fs::read_private_file(&path, private_fs::MAX_PUBLIC_FILE_BYTES) {
+        let bytes = match private_fs::read_private_file(&path, private_fs::MAX_PUBLIC_FILE_BYTES, &crate::KeyStoragePolicy::default()) {
             Ok(bytes) => bytes,
             Err(KeyfileError::Missing(_)) => return Ok(Self::default()),
             Err(error) => return Err(error),
@@ -361,7 +361,7 @@ fn thumbprint_of(delegation: &pb::KeyDelegation) -> Option<String> {
 pub fn enrolment_for(dir: &Path, endpoint: Option<String>) -> Result<Enrolment, KeyfileError> {
     let dir = std::path::absolute(dir).map_err(|e| crate::error::io(dir, e))?;
     let dir = dir.as_path();
-    private_fs::check_private_dir(dir)?;
+    private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default())?;
     let principal_id = files::read_principal_id(dir)?;
     let delegation = crate::files::read_delegation(dir)?;
     let device_key_id = thumbprint_of(&delegation).ok_or(KeyfileError::DelegationMismatch)?;

@@ -57,7 +57,7 @@ fn parent_dir(p: &Path) -> &Path {
 
 /// Reads a public file through `private_fs::read_regular_file`. A missing file is `Missing`.
 fn read_public(p: &Path) -> Result<Vec<u8>, KeyfileError> {
-    private_fs::read_regular_file(p, MAX_PUBLIC_FILE_BYTES)
+    private_fs::read_regular_file(p, MAX_PUBLIC_FILE_BYTES, &crate::KeyStoragePolicy::default())
 }
 
 fn parse<T: serde::de::DeserializeOwned>(p: &Path) -> Result<T, KeyfileError> {
@@ -95,7 +95,7 @@ pub fn write_duo(dir: &Path, name: &str, duo: &KeyDuo) -> Result<(), KeyfileErro
 
 pub fn read_duo(dir: &Path, name: &str) -> Result<KeyDuo, KeyfileError> {
     let p = path(dir, name);
-    let bytes = private_fs::read_private_file(&p, MAX_KEY_FILE_BYTES)?;
+    let bytes = private_fs::read_private_file(&p, MAX_KEY_FILE_BYTES, &crate::KeyStoragePolicy::default())?;
     let text = std::str::from_utf8(&bytes).map_err(|e| KeyfileError::Parse {
         path: p.clone(),
         msg: e.to_string(),
@@ -108,7 +108,7 @@ pub fn read_duo(dir: &Path, name: &str) -> Result<KeyDuo, KeyfileError> {
 
 /// Reads one private key-set file at an arbitrary path.
 pub fn read_duo_file(path: &Path) -> Result<KeyDuo, KeyfileError> {
-    let bytes = match private_fs::read_private_file(path, MAX_KEY_FILE_BYTES) {
+    let bytes = match private_fs::read_private_file(path, MAX_KEY_FILE_BYTES, &crate::KeyStoragePolicy::default()) {
         Ok(bytes) => bytes,
         Err(KeyfileError::NotAFile(_) | KeyfileError::TooLarge { .. }) => {
             return Err(KeyfileError::NotAKeySet(path.to_path_buf()))
@@ -192,11 +192,11 @@ fn read_optional<T: serde::de::DeserializeOwned + Default>(
 /// Creates the agent directory (mode 0700) when it is missing, then checks it.
 /// Used by `init` and `save`, the operations that may create the directory.
 pub(crate) fn ensure_dir(dir: &Path) -> Result<(), KeyfileError> {
-    private_fs::create_private_dir(dir)
+    private_fs::create_private_dir(dir, &crate::KeyStoragePolicy::default())
 }
 
 fn open_lock_file(dir: &Path) -> Result<File, KeyfileError> {
-    private_fs::open_private_lock_file(&dir.join(LOCK_FILE))
+    private_fs::open_private_lock_file(&dir.join(LOCK_FILE), &crate::KeyStoragePolicy::default())
 }
 
 /// The exclusive advisory lock for a mutation. It is held until the returned
@@ -241,9 +241,9 @@ pub(crate) fn ensure_layout(layout: &IdentityLayout) -> Result<(), KeyfileError>
 /// Checks the layout's directories (0700, not a symlink); creates nothing.
 pub(crate) fn check_layout(layout: &IdentityLayout) -> Result<(), KeyfileError> {
     if layout.is_split() {
-        private_fs::check_private_dir(layout.root_dir())?;
+        private_fs::check_private_dir(layout.root_dir(), &crate::KeyStoragePolicy::default())?;
     }
-    private_fs::check_private_dir(layout.device_dir())
+    private_fs::check_private_dir(layout.device_dir(), &crate::KeyStoragePolicy::default())
 }
 
 /// Exclusive locks for an operation that touches the root: `root_dir/.lock`,

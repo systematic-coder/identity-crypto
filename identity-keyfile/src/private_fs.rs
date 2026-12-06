@@ -2,6 +2,7 @@
 //! reads. Every private key-set path goes through here.
 
 use crate::error::{io, KeyfileError};
+use crate::storage_policy::{EntryFacts, KeyStoragePolicy, Refusal};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -80,6 +81,15 @@ pub(crate) fn write_private_via(
     if mode != 0o600 && mode != 0o400 {
         return Err(KeyfileError::InvalidMode(mode));
     }
+    // Never replace a symlink: the key would leave the place its owner chose.
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(KeyfileError::NotAFile(path.to_path_buf()))
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(io(path, e)),
+    }
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
     let mut file = options.open(tmp).map_err(|e| io(tmp, e))?;
@@ -101,8 +111,9 @@ pub(crate) fn write_private_via(
         .map_err(|e| io(dir, e))
 }
 
-/// Creates `path` and any missing ancestors with mode 0700, then checks it.
-pub fn create_private_dir(path: &Path) -> Result<(), KeyfileError> {
+/// Creates `path` and any missing ancestors with mode 0700, then checks it
+/// under `policy`. An existing entry is never changed.
+pub fn create_private_dir(path: &Path, policy: &KeyStoragePolicy) -> Result<(), KeyfileError> {
     match fs::symlink_metadata(path) {
         Ok(_) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -114,39 +125,64 @@ pub fn create_private_dir(path: &Path) -> Result<(), KeyfileError> {
         }
         Err(e) => return Err(io(path, e)),
     }
-    check_private_dir(path)
+    check_private_dir(path, policy)
 }
 
-/// Requires an existing private directory: not a symlink, `mode & 0o077 == 0`,
-/// owned by the effective user. Writes nothing.
-pub fn check_private_dir(path: &Path) -> Result<(), KeyfileError> {
+/// Requires an existing directory. Writes nothing. Under `policy` it also
+/// refuses a symlink, group or other access, and an owner other than the
+/// effective user, each only when that flag is on. A path that is not a
+/// directory is `NotADir`.
+pub fn check_private_dir(path: &Path, policy: &KeyStoragePolicy) -> Result<(), KeyfileError> {
     let uid = effective_uid();
-    check_private_dir_with_uid(path, uid)
+    check_private_dir_with_uid(path, policy, uid)
 }
 
 /// [`check_private_dir`] against an explicit owner uid.
-pub(crate) fn check_private_dir_with_uid(path: &Path, uid: u32) -> Result<(), KeyfileError> {
-    let meta = match fs::symlink_metadata(path) {
+pub(crate) fn check_private_dir_with_uid(
+    path: &Path,
+    policy: &KeyStoragePolicy,
+    uid: u32,
+) -> Result<(), KeyfileError> {
+    let found = if policy.refuse_symlinks {
+        fs::symlink_metadata(path)
+    } else {
+        fs::metadata(path)
+    };
+    let meta = match found {
         Ok(meta) => meta,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return Err(KeyfileError::Missing(path.to_path_buf()))
         }
         Err(e) => return Err(io(path, e)),
     };
-    if !meta.is_dir() || meta.mode() & 0o077 != 0 {
-        return Err(KeyfileError::InsecureDir(path.to_path_buf()));
+    let is_symlink = meta.file_type().is_symlink();
+    if !meta.is_dir() && !is_symlink {
+        return Err(KeyfileError::NotADir(path.to_path_buf()));
     }
-    if meta.uid() != uid {
-        return Err(KeyfileError::WrongOwner(path.to_path_buf()));
+    let facts = EntryFacts {
+        is_symlink,
+        mode: meta.mode(),
+        uid: meta.uid(),
+    };
+    match policy.refusal(&facts, uid) {
+        None => Ok(()),
+        Some(Refusal::Symlink | Refusal::Loose) => {
+            Err(KeyfileError::InsecureDir(path.to_path_buf()))
+        }
+        Some(Refusal::OtherOwner) => Err(KeyfileError::WrongOwner(path.to_path_buf())),
     }
-    Ok(())
 }
 
-/// Opens `path` without following a symlink and without blocking on a FIFO.
-fn open_no_follow(path: &Path) -> Result<File, KeyfileError> {
+/// Opens `path` for reading without blocking on a FIFO. With
+/// `refuse_symlinks` the last component is not followed (`InsecureFile`).
+fn open_for_read(path: &Path, policy: &KeyStoragePolicy) -> Result<File, KeyfileError> {
+    let mut flags = libc::O_NONBLOCK;
+    if policy.refuse_symlinks {
+        flags |= libc::O_NOFOLLOW;
+    }
     OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(flags)
         .open(path)
         .map_err(|error| match error.kind() {
             ErrorKind::NotFound => KeyfileError::Missing(path.to_path_buf()),
@@ -178,21 +214,40 @@ fn read_capped(
     Ok(bytes)
 }
 
-/// Reads a private file: refuses a symlink, a non-regular file, a file with any
-/// group or other access, a file owned by another user, and one over `cap`
-/// bytes. The returned bytes are zeroized on drop.
-pub fn read_private_file(path: &Path, cap: usize) -> Result<Zeroizing<Vec<u8>>, KeyfileError> {
+/// Maps a policy refusal on a file to its error.
+fn file_refusal(refusal: Refusal, path: &Path) -> KeyfileError {
+    match refusal {
+        Refusal::Symlink | Refusal::Loose => KeyfileError::InsecureFile(path.to_path_buf()),
+        Refusal::OtherOwner => KeyfileError::WrongOwner(path.to_path_buf()),
+    }
+}
+
+/// The facts about an opened (so never a symlink) file.
+fn handle_facts(meta: &fs::Metadata) -> EntryFacts {
+    EntryFacts {
+        is_symlink: false,
+        mode: meta.mode(),
+        uid: meta.uid(),
+    }
+}
+
+/// Reads a private file: a non-regular file and one over `cap` bytes are
+/// refused under every policy. Under `policy` it also refuses a symlink, group
+/// or other access, and another owner, each only when that flag is on. The
+/// returned bytes are zeroized on drop.
+pub fn read_private_file(
+    path: &Path,
+    cap: usize,
+    policy: &KeyStoragePolicy,
+) -> Result<Zeroizing<Vec<u8>>, KeyfileError> {
     let uid = effective_uid();
-    let mut file = open_no_follow(path)?;
+    let mut file = open_for_read(path, policy)?;
     let meta = file.metadata().map_err(|error| io(path, error))?;
     if !meta.is_file() {
         return Err(KeyfileError::NotAFile(path.to_path_buf()));
     }
-    if meta.mode() & 0o077 != 0 {
-        return Err(KeyfileError::InsecureFile(path.to_path_buf()));
-    }
-    if meta.uid() != uid {
-        return Err(KeyfileError::WrongOwner(path.to_path_buf()));
+    if let Some(refusal) = policy.refusal(&handle_facts(&meta), uid) {
+        return Err(file_refusal(refusal, path));
     }
     read_capped(&mut file, path, cap)
 }
@@ -204,28 +259,37 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// Checks an already-opened file handle: a regular file with
-/// `mode & 0o077 == 0`, owned by the effective user. Used for lock files,
-/// which are opened with O_NOFOLLOW|O_CREAT and then checked on the handle,
-/// not the path, so the check cannot be raced.
-pub fn check_private_file_handle(file: &File, path: &Path) -> Result<(), KeyfileError> {
+/// Checks an already-opened file handle: a regular file (`NotAFile`
+/// otherwise), and under `policy` group or other access and another owner. Used
+/// for lock files, which are opened with O_NOFOLLOW|O_CREAT and then checked on
+/// the handle, not the path, so the check cannot be raced.
+pub fn check_private_file_handle(
+    file: &File,
+    path: &Path,
+    policy: &KeyStoragePolicy,
+) -> Result<(), KeyfileError> {
     let uid = effective_uid();
     let meta = file.metadata().map_err(|error| io(path, error))?;
-    if !meta.is_file() || meta.mode() & 0o077 != 0 {
-        return Err(KeyfileError::InsecureFile(path.to_path_buf()));
+    if !meta.is_file() {
+        return Err(KeyfileError::NotAFile(path.to_path_buf()));
     }
-    if meta.uid() != uid {
-        return Err(KeyfileError::WrongOwner(path.to_path_buf()));
+    match policy.refusal(&handle_facts(&meta), uid) {
+        None => Ok(()),
+        Some(refusal) => Err(file_refusal(refusal, path)),
     }
-    Ok(())
 }
 
 /// Opens (creating it with mode 0600 when missing) the lock file at `path`
-/// without following a symlink (O_NOFOLLOW, so a dangling link's target is never
-/// created), then checks the opened handle with [`check_private_file_handle`].
-/// Errors: `Missing` (parent absent), `InsecureFile` (symlink, non-regular or
-/// loose mode), `WrongOwner`, `Io`. The caller takes the advisory lock.
-pub fn open_private_lock_file(path: &Path) -> Result<File, KeyfileError> {
+/// without following a symlink (O_NOFOLLOW under every policy, so a dangling
+/// link's target is never created), then checks the opened handle with
+/// [`check_private_file_handle`].
+/// Errors: `Missing` (parent absent), `NotAFile` (symlink or non-regular),
+/// `InsecureFile` and `WrongOwner` (only when the policy says so), `Io`. The
+/// caller takes the advisory lock.
+pub fn open_private_lock_file(
+    path: &Path,
+    policy: &KeyStoragePolicy,
+) -> Result<File, KeyfileError> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -237,18 +301,23 @@ pub fn open_private_lock_file(path: &Path) -> Result<File, KeyfileError> {
         .map_err(|e| match e.kind() {
             ErrorKind::NotFound => KeyfileError::Missing(path.to_path_buf()),
             _ if e.raw_os_error() == Some(libc::ELOOP) => {
-                KeyfileError::InsecureFile(path.to_path_buf())
+                KeyfileError::NotAFile(path.to_path_buf())
             }
             _ => io(path, e),
         })?;
-    check_private_file_handle(&file, path)?;
+    check_private_file_handle(&file, path, policy)?;
     Ok(file)
 }
 
-/// Reads a public file inside an already-checked directory: no mode or owner
-/// check, but still no symlink, no non-regular file and no more than `cap` bytes.
-pub fn read_regular_file(path: &Path, cap: usize) -> Result<Vec<u8>, KeyfileError> {
-    let mut file = open_no_follow(path)?;
+/// Reads a public file inside a directory: no mode or owner check, a
+/// non-regular file and one over `cap` bytes refused, a symlink refused only
+/// under `refuse_symlinks`.
+pub fn read_regular_file(
+    path: &Path,
+    cap: usize,
+    policy: &KeyStoragePolicy,
+) -> Result<Vec<u8>, KeyfileError> {
+    let mut file = open_for_read(path, policy)?;
     let meta = file.metadata().map_err(|error| io(path, error))?;
     if !meta.is_file() {
         return Err(KeyfileError::NotAFile(path.to_path_buf()));
@@ -263,12 +332,14 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn check_private_dir_refuses_other_owner() {
+    fn other_uid_dir_refused_only_with_refuse_other_owner() {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let me = effective_uid();
-        check_private_dir_with_uid(dir.path(), me).unwrap();
-        let err = check_private_dir_with_uid(dir.path(), me + 1).unwrap_err();
+        let own = KeyStoragePolicy { refuse_other_owner: true, ..Default::default() };
+        check_private_dir_with_uid(dir.path(), &own, me).unwrap();
+        check_private_dir_with_uid(dir.path(), &KeyStoragePolicy::default(), me + 1).unwrap();
+        let err = check_private_dir_with_uid(dir.path(), &own, me + 1).unwrap_err();
         assert!(
             matches!(&err, KeyfileError::WrongOwner(p) if p == dir.path()),
             "{err:?}"

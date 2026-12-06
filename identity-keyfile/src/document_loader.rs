@@ -199,7 +199,7 @@ impl<T: Send + Sync + 'static> DocumentLoader<T> {
         let state = self.read_state()?;
         let highest = max_accepted(inner.highest, state.as_ref().map(|s| s.accepted));
 
-        let bytes = read_regular_file(&self.config.document_path, MAX_DOCUMENT_BYTES)
+        let bytes = read_regular_file(&self.config.document_path, MAX_DOCUMENT_BYTES, &crate::KeyStoragePolicy::default())
             .map_err(DocumentError::Read)?;
         let signed = pb::SignedDocument::decode(bytes.as_slice())
             .map_err(|e| DocumentError::Malformed(e.to_string()))?;
@@ -287,7 +287,7 @@ impl<T: Send + Sync + 'static> DocumentLoader<T> {
 
     fn read_state(&self) -> Result<Option<StoredState>, DocumentError> {
         let path = &self.config.state_path;
-        let bytes = match read_private_file(path, MAX_STATE_BYTES) {
+        let bytes = match read_private_file(path, MAX_STATE_BYTES, &crate::KeyStoragePolicy::default()) {
             Ok(bytes) => bytes,
             Err(KeyfileError::Missing(_)) => return Ok(None),
             Err(error) => {

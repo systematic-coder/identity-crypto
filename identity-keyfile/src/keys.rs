@@ -636,7 +636,7 @@ impl IdentityKeys {
         }
         // A symlink or a loose directory is refused, never renamed over.
         match fs::symlink_metadata(dir) {
-            Ok(_) => private_fs::check_private_dir(dir)?,
+            Ok(_) => private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default())?,
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(crate::error::io(dir, error)),
         }
@@ -826,7 +826,7 @@ impl IdentityKeys {
         match fs::symlink_metadata(dir) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(crate::error::io(dir, error)),
-            Ok(_) => private_fs::check_private_dir(dir)?,
+            Ok(_) => private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default())?,
         }
         if !exists(&dir.join(AGENT_ID_FILE)) {
             return Ok(None);
@@ -837,17 +837,17 @@ impl IdentityKeys {
     /// True when `dir` exists and holds the `agent_id` marker. Unchanged from
     /// 0.8.0: it does not look for `root.jwk.json`.
     pub fn exists(dir: &Path) -> bool {
-        private_fs::check_private_dir(dir).is_ok() && exists(&dir.join(AGENT_ID_FILE))
+        private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default()).is_ok() && exists(&dir.join(AGENT_ID_FILE))
     }
 
     /// For a split layout: true when `agent_id` is in `device_dir` and
     /// `root.jwk.json` is in `root_dir`, both being private directories. For a
     /// single layout it is [`IdentityKeys::exists`].
     pub fn exists_at(layout: &IdentityLayout) -> bool {
-        private_fs::check_private_dir(layout.device_dir()).is_ok()
+        private_fs::check_private_dir(layout.device_dir(), &crate::KeyStoragePolicy::default()).is_ok()
             && exists(&layout.device_dir().join(AGENT_ID_FILE))
             && (!layout.is_split()
-                || (private_fs::check_private_dir(layout.root_dir()).is_ok()
+                || (private_fs::check_private_dir(layout.root_dir(), &crate::KeyStoragePolicy::default()).is_ok()
                     && exists(&layout.root_dir().join(ROOT_FILE))))
     }
 
@@ -992,7 +992,7 @@ pub fn read_principal(dir: &Path) -> Result<Option<PrincipalId>, KeyfileError> {
     match fs::symlink_metadata(dir) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(crate::error::io(dir, error)),
-        Ok(_) => private_fs::check_private_dir(dir)?,
+        Ok(_) => private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default())?,
     }
     if !exists(&dir.join(AGENT_ID_FILE)) {
         return Ok(None);
@@ -1028,7 +1028,7 @@ impl DeviceKeys {
     /// Reads only the device, delegation, principal id, and device history files.
     /// The root and rotation files are never opened or inspected.
     pub fn load(dir: &Path) -> Result<Self, KeyfileError> {
-        private_fs::check_private_dir(dir)?;
+        private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default())?;
         let _lock = files::lock_shared(dir)?;
         let device = read_duo(dir, DEVICE_FILE)?;
         let delegation = read_delegation(dir)?;

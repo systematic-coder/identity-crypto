@@ -2,12 +2,31 @@ use identity_keyfile::private_fs::{
     check_private_dir, create_private_dir, read_private_file, read_regular_file,
     write_private_atomic, MAX_KEY_FILE_BYTES, MAX_PUBLIC_FILE_BYTES,
 };
-use identity_keyfile::KeyfileError;
+use identity_keyfile::{KeyStoragePolicy, KeyfileError};
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
+
+fn all() -> KeyStoragePolicy {
+    KeyStoragePolicy::all()
+}
+fn off() -> KeyStoragePolicy {
+    KeyStoragePolicy::default()
+}
+fn syms() -> KeyStoragePolicy {
+    KeyStoragePolicy { refuse_symlinks: true, ..off() }
+}
+fn modes() -> KeyStoragePolicy {
+    KeyStoragePolicy { refuse_group_or_other_access: true, ..off() }
+}
+fn owner() -> KeyStoragePolicy {
+    KeyStoragePolicy { refuse_other_owner: true, ..off() }
+}
+fn running_as_root() -> bool {
+    (unsafe { libc::geteuid() }) == 0
+}
 
 fn mode(p: &Path) -> u32 {
     fs::metadata(p).unwrap().permissions().mode() & 0o777
@@ -73,14 +92,14 @@ fn write_failure_removes_temp() {
 }
 
 #[test]
-fn read_private_file_refuses_fifo_symlink_oversize_loose_wrong_owner() {
+fn read_private_file_refuses_fifo_oversize_and_flagged_symlink_and_loose() {
     let d = tempfile::tempdir().unwrap();
     let cap = 8;
 
     let fifo = d.path().join("fifo");
     mkfifo(&fifo);
     assert!(
-        matches!(read_private_file(&fifo, cap), Err(KeyfileError::NotAFile(ref x)) if *x == fifo)
+        matches!(read_private_file(&fifo, cap, &off()), Err(KeyfileError::NotAFile(ref x)) if *x == fifo)
     );
 
     let real = d.path().join("real");
@@ -88,32 +107,32 @@ fn read_private_file_refuses_fifo_symlink_oversize_loose_wrong_owner() {
     let link = d.path().join("link");
     symlink(&real, &link).unwrap();
     assert!(matches!(
-        read_private_file(&link, cap),
+        read_private_file(&link, cap, &syms()),
         Err(KeyfileError::InsecureFile(_))
     ));
 
     let big = d.path().join("big");
     write_private_atomic(&big, &vec![7u8; cap + 1], 0o600).unwrap();
     assert!(matches!(
-        read_private_file(&big, cap),
+        read_private_file(&big, cap, &off()),
         Err(KeyfileError::TooLarge { cap: c, .. }) if c == cap
     ));
 
     let exact = d.path().join("exact");
     write_private_atomic(&exact, &vec![7u8; cap], 0o600).unwrap();
-    assert_eq!(read_private_file(&exact, cap).unwrap().len(), cap);
+    assert_eq!(read_private_file(&exact, cap, &off()).unwrap().len(), cap);
 
     let loose = d.path().join("loose");
     fs::write(&loose, b"abc").unwrap();
     fs::set_permissions(&loose, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(
-        read_private_file(&loose, cap),
+        read_private_file(&loose, cap, &modes()),
         Err(KeyfileError::InsecureFile(_))
     ));
 
     let missing = d.path().join("missing");
     assert!(matches!(
-        read_private_file(&missing, cap),
+        read_private_file(&missing, cap, &off()),
         Err(KeyfileError::Missing(ref x)) if *x == missing
     ));
 
@@ -121,66 +140,66 @@ fn read_private_file_refuses_fifo_symlink_oversize_loose_wrong_owner() {
 }
 
 #[test]
-fn create_private_dir_creates_0700_and_refuses_loose_or_symlink() {
+fn create_private_dir_creates_0700_and_flags_refuse_loose_or_symlink() {
     let d = tempfile::tempdir().unwrap();
     let nested = d.path().join("a").join("b");
-    create_private_dir(&nested).unwrap();
+    create_private_dir(&nested, &off()).unwrap();
     assert_eq!(mode(&nested), 0o700);
     assert_eq!(mode(&d.path().join("a")), 0o700);
-    check_private_dir(&nested).unwrap();
+    check_private_dir(&nested, &all()).unwrap();
 
     let loose = d.path().join("loose");
     fs::create_dir(&loose).unwrap();
     fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(
-        create_private_dir(&loose),
+        create_private_dir(&loose, &modes()),
         Err(KeyfileError::InsecureDir(_))
     ));
     assert!(matches!(
-        check_private_dir(&loose),
+        check_private_dir(&loose, &modes()),
         Err(KeyfileError::InsecureDir(_))
     ));
 
     let link = d.path().join("link");
     symlink(&nested, &link).unwrap();
     assert!(matches!(
-        create_private_dir(&link),
+        create_private_dir(&link, &syms()),
         Err(KeyfileError::InsecureDir(_))
     ));
     assert!(matches!(
-        check_private_dir(&link),
+        check_private_dir(&link, &syms()),
         Err(KeyfileError::InsecureDir(_))
     ));
 
     let missing = d.path().join("nope");
     assert!(matches!(
-        check_private_dir(&missing),
+        check_private_dir(&missing, &off()),
         Err(KeyfileError::Missing(_))
     ));
 }
 
 #[test]
-fn read_regular_file_ignores_mode_but_not_symlink_or_cap() {
+fn read_regular_file_ignores_mode_but_not_cap_or_flagged_symlink() {
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("pub");
     fs::write(&f, b"hello").unwrap();
     fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_eq!(read_regular_file(&f, 5).unwrap(), b"hello");
+    assert_eq!(read_regular_file(&f, 5, &all()).unwrap(), b"hello");
     assert!(matches!(
-        read_regular_file(&f, 4),
+        read_regular_file(&f, 4, &off()),
         Err(KeyfileError::TooLarge { cap: 4, .. })
     ));
     let link = d.path().join("link");
     symlink(&f, &link).unwrap();
-    assert!(read_regular_file(&link, 100).is_err());
+    assert!(read_regular_file(&link, 100, &syms()).is_err());
     let fifo = d.path().join("fifo");
     mkfifo(&fifo);
     assert!(matches!(
-        read_regular_file(&fifo, 100),
+        read_regular_file(&fifo, 100, &off()),
         Err(KeyfileError::NotAFile(_))
     ));
     assert!(matches!(
-        read_regular_file(&d.path().join("missing"), 100),
+        read_regular_file(&d.path().join("missing"), 100, &off()),
         Err(KeyfileError::Missing(_))
     ));
 }
@@ -225,16 +244,16 @@ fn effective_uid_and_lock_handle_check_are_public() {
         .mode_0600()
         .open(&p)
         .unwrap();
-    check_private_file_handle(&f, &p).unwrap();
+    check_private_file_handle(&f, &p, &off()).unwrap();
     fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(
-        check_private_file_handle(&f, &p),
+        check_private_file_handle(&f, &p, &modes()),
         Err(KeyfileError::InsecureFile(_))
     ));
     let dir = fs::File::open(d.path()).unwrap();
     assert!(matches!(
-        check_private_file_handle(&dir, d.path()),
-        Err(KeyfileError::InsecureFile(_))
+        check_private_file_handle(&dir, d.path(), &off()),
+        Err(KeyfileError::NotAFile(_))
     ));
 }
 
@@ -248,23 +267,169 @@ impl Mode0600 for fs::OpenOptions {
 }
 
 #[test]
-fn open_private_lock_file_creates_0600_and_refuses_loose_and_symlink() {
+fn open_private_lock_file_creates_0600_and_flag_refuses_loose_and_any_policy_refuses_symlink() {
     use identity_keyfile::private_fs::open_private_lock_file;
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join(".lock");
-    open_private_lock_file(&p).unwrap();
+    open_private_lock_file(&p, &off()).unwrap();
     assert_eq!(mode(&p), 0o600);
-    open_private_lock_file(&p).unwrap();
+    open_private_lock_file(&p, &all()).unwrap();
     fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(
-        open_private_lock_file(&p),
+        open_private_lock_file(&p, &modes()),
         Err(KeyfileError::InsecureFile(_))
     ));
     let link = d.path().join("link.lock");
     symlink(d.path().join("target"), &link).unwrap();
     assert!(matches!(
-        open_private_lock_file(&link),
-        Err(KeyfileError::InsecureFile(_))
+        open_private_lock_file(&link, &off()),
+        Err(KeyfileError::NotAFile(_))
     ));
     assert!(!d.path().join("target").exists());
+}
+
+#[test]
+fn default_policy_accepts_a_0755_root_owned_dir() {
+    check_private_dir(Path::new("/usr"), &off()).unwrap();
+}
+
+#[test]
+fn default_policy_accepts_a_symlinked_dir() {
+    let d = tempfile::tempdir().unwrap();
+    let target = d.path().join("target");
+    fs::create_dir(&target).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+    let link = d.path().join("link");
+    symlink(&target, &link).unwrap();
+    check_private_dir(&link, &off()).unwrap();
+    create_private_dir(&link, &off()).unwrap();
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+}
+
+#[test]
+fn default_policy_reads_a_0644_file_and_a_root_owned_file() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("f");
+    fs::write(&f, b"abc").unwrap();
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(&**read_private_file(&f, 8, &off()).unwrap(), b"abc");
+    // /etc is a link to /private/etc on macOS; O_NOFOLLOW applies only to the last component.
+    read_private_file(Path::new("/etc/hosts"), MAX_PUBLIC_FILE_BYTES, &off()).unwrap();
+}
+
+#[test]
+fn default_policy_reads_through_a_symlinked_file() {
+    let d = tempfile::tempdir().unwrap();
+    let real = d.path().join("real");
+    write_private_atomic(&real, b"abc", 0o600).unwrap();
+    let link = d.path().join("link");
+    symlink(&real, &link).unwrap();
+    assert_eq!(&**read_private_file(&link, 8, &off()).unwrap(), b"abc");
+    assert_eq!(read_regular_file(&link, 8, &off()).unwrap(), b"abc");
+    let dangling = d.path().join("dangling");
+    symlink(d.path().join("nowhere"), &dangling).unwrap();
+    assert!(matches!(
+        read_regular_file(&dangling, 8, &off()),
+        Err(KeyfileError::Missing(_))
+    ));
+}
+
+#[test]
+fn default_policy_opens_a_0644_lock_file() {
+    use identity_keyfile::private_fs::open_private_lock_file;
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join(".lock");
+    fs::write(&p, b"").unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+    let f = open_private_lock_file(&p, &off()).unwrap();
+    identity_keyfile::private_fs::check_private_file_handle(&f, &p, &off()).unwrap();
+}
+
+#[test]
+fn refuse_other_owner_refuses_a_root_owned_dir_and_file() {
+    if running_as_root() {
+        println!("SKIPPED refuse_other_owner: running as root");
+        return;
+    }
+    assert!(matches!(
+        check_private_dir(Path::new("/usr"), &owner()),
+        Err(KeyfileError::WrongOwner(_))
+    ));
+    assert!(matches!(
+        read_private_file(Path::new("/etc/hosts"), MAX_PUBLIC_FILE_BYTES, &owner()),
+        Err(KeyfileError::WrongOwner(_))
+    ));
+}
+
+#[test]
+fn refuse_group_or_other_access_refuses_a_0755_dir() {
+    let d = tempfile::tempdir().unwrap();
+    fs::set_permissions(d.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(
+        check_private_dir(d.path(), &modes()),
+        Err(KeyfileError::InsecureDir(_))
+    ));
+    check_private_dir(d.path(), &off()).unwrap();
+}
+
+#[test]
+fn safe_handling_holds_under_every_policy() {
+    for policy in [off(), all()] {
+        let d = tempfile::tempdir().unwrap();
+        fs::set_permissions(d.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let file = d.path().join("f");
+        write_private_atomic(&file, b"12345", 0o600).unwrap();
+        assert!(matches!(
+            check_private_dir(&file, &policy),
+            Err(KeyfileError::NotADir(_))
+        ));
+        let fifo = d.path().join("fifo");
+        mkfifo(&fifo);
+        assert!(matches!(
+            read_private_file(&fifo, 8, &policy),
+            Err(KeyfileError::NotAFile(_))
+        ));
+        assert!(matches!(
+            read_private_file(&file, 4, &policy),
+            Err(KeyfileError::TooLarge { cap: 4, .. })
+        ));
+        let target = d.path().join("target");
+        let lock = d.path().join(".lock");
+        symlink(&target, &lock).unwrap();
+        assert!(matches!(
+            identity_keyfile::private_fs::open_private_lock_file(&lock, &policy),
+            Err(KeyfileError::NotAFile(_))
+        ));
+        assert!(!target.exists());
+        let created = d.path().join("c").join("d");
+        create_private_dir(&created, &policy).unwrap();
+        assert_eq!(mode(&created), 0o700);
+        let w = d.path().join("w");
+        write_private_atomic(&w, b"x", 0o600).unwrap();
+        assert_eq!(mode(&w), 0o600);
+        assert!(matches!(
+            write_private_atomic(&w, b"x", 0o644),
+            Err(KeyfileError::InvalidMode(_))
+        ));
+    }
+}
+
+#[test]
+fn a_write_over_a_symlinked_file_is_refused_under_any_policy() {
+    for policy in [off(), all()] {
+        let _ = policy;
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real");
+        write_private_atomic(&real, b"original", 0o600).unwrap();
+        let link = d.path().join("link");
+        symlink(&real, &link).unwrap();
+        assert!(matches!(
+            write_private_atomic(&link, b"new", 0o600),
+            Err(KeyfileError::NotAFile(_))
+        ));
+        assert_eq!(fs::read(&real).unwrap(), b"original");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), real);
+        assert!(tmp_entries(d.path()).is_empty());
+    }
 }
