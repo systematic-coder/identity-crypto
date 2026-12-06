@@ -86,23 +86,13 @@ fn accepts_0400() {
 }
 
 #[test]
-fn refuses_0640_and_0644_as_insecure_file() {
+fn reads_0640_and_0644_by_default() {
     let dir = tempdir();
     let duo = generate();
     let text = key_text(&duo);
-    let ds = private_ds(&text);
     for m in [0o640, 0o644] {
         let p = put(dir.path(), &format!("k{m:o}.json"), text.as_bytes(), m);
-        let err = read_duo_file(&p).unwrap_err();
-        assert!(
-            matches!(&err, KeyfileError::InsecureFile(q) if q == &p),
-            "{m:o}: {err:?}"
-        );
-        assert_eq!(
-            err.to_string(),
-            format!("insecure key file {}", p.display())
-        );
-        assert_no_leak(&err, &text, &ds);
+        assert_accepted(&duo, &read_duo_file(&p).unwrap());
     }
 }
 
@@ -135,15 +125,12 @@ fn refuses_a_missing_path_as_missing() {
 }
 
 #[test]
-fn refuses_a_dangling_symlink_as_insecure_file() {
+fn a_dangling_symlink_is_missing() {
     let dir = tempdir();
     let link = dir.path().join("link");
     symlink(dir.path().join("nowhere"), &link).unwrap();
     let err = read_duo_file(&link).unwrap_err();
-    assert!(
-        matches!(&err, KeyfileError::InsecureFile(q) if q == &link),
-        "{err:?}"
-    );
+    assert!(matches!(&err, KeyfileError::Missing(q) if q == &link), "{err:?}");
 }
 
 #[test]
@@ -191,34 +178,15 @@ fn refuses_garbage_empty_and_non_utf8_as_not_a_key_set() {
 }
 
 #[test]
-fn symlink_to_valid_0600_is_refused_as_insecure_file() {
+fn reads_through_a_symlink_by_default() {
     let dir = tempdir();
     let duo = generate();
-    let target = put(dir.path(), "real.json", key_text(&duo).as_bytes(), 0o600);
-    let link = dir.path().join("link.json");
-    symlink(&target, &link).unwrap();
-    let err = read_duo_file(&link).unwrap_err();
-    assert!(
-        matches!(&err, KeyfileError::InsecureFile(q) if q == &link),
-        "{err:?}"
-    );
-    let _ = duo;
-}
-
-#[test]
-fn symlink_to_0644_is_refused_as_insecure_file() {
-    let dir = tempdir();
-    let duo = generate();
-    let text = key_text(&duo);
-    let target = put(dir.path(), "real.json", text.as_bytes(), 0o644);
-    let link = dir.path().join("link.json");
-    symlink(&target, &link).unwrap();
-    let err = read_duo_file(&link).unwrap_err();
-    assert!(
-        matches!(&err, KeyfileError::InsecureFile(q) if q == &link),
-        "{err:?}"
-    );
-    assert_no_leak(&err, &text, &private_ds(&text));
+    for mode in [0o600, 0o644] {
+        let target = put(dir.path(), &format!("real{mode:o}.json"), key_text(&duo).as_bytes(), mode);
+        let link = dir.path().join(format!("link{mode:o}.json"));
+        symlink(&target, &link).unwrap();
+        assert_accepted(&duo, &read_duo_file(&link).unwrap());
+    }
 }
 
 #[test]

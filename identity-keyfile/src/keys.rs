@@ -1,7 +1,8 @@
 use crate::error::KeyfileError;
 use crate::error::VerifyCheck;
 use crate::files::{
-    self, read_delegation, read_duo, read_history, read_principal_id, read_rotations,
+    self, read_delegation, read_delegation_in, read_duo, read_duo_in,
+    read_history_in, read_principal_id, read_principal_id_in, read_rotations, read_rotations_in,
     write_delegation, write_duo, write_history, write_principal_id, write_rotations, AGENT_ID_FILE,
     DELEGATION_FILE, DEVICE_FILE, HISTORY_FILE, ROOT_FILE, ROTATIONS_FILE,
 };
@@ -21,6 +22,16 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::private_fs;
+use crate::storage_policy::KeyStoragePolicy;
+
+/// Every identity file that lives in the device folder.
+const DEVICE_SIDE_FILES: [&str; 5] = [
+    DEVICE_FILE,
+    DELEGATION_FILE,
+    HISTORY_FILE,
+    ROTATIONS_FILE,
+    AGENT_ID_FILE,
+];
 
 /// The keys of one self-rooted agent, as stored in an agent directory.
 ///
@@ -419,6 +430,8 @@ impl IdentityKeys {
         if is_device_only_layout(layout) {
             return Err(KeyfileError::DeviceOnly(layout.device_dir().to_path_buf()));
         }
+        files::refuse_linked(layout.root_dir(), &[ROOT_FILE])?;
+        files::refuse_linked(layout.device_dir(), &DEVICE_SIDE_FILES)?;
         files::ensure_layout(layout)?;
         let _locks = files::lock_layout_exclusive(layout)?;
         self.write_all(layout)
@@ -455,13 +468,14 @@ impl IdentityKeys {
     /// Reads every file without checking the directories or the delegation.
     /// `renew` uses this to repair a device/delegation mismatch left by a crash.
     fn load_files(layout: &IdentityLayout) -> Result<Self, KeyfileError> {
-        let root = read_duo(layout.dir_of(ROOT_FILE), ROOT_FILE)?;
+        let policy = layout.storage_policy();
+        let root = read_duo_in(layout.dir_of(ROOT_FILE), ROOT_FILE, &policy)?;
         let dir = layout.device_dir();
-        let device = read_duo(dir, DEVICE_FILE)?;
-        let delegation = read_delegation(dir)?;
-        let principal_id = read_principal_id(dir)?;
-        let retired = read_history(dir)?.retired;
-        let rotations = read_rotations(dir)?.rotations;
+        let device = read_duo_in(dir, DEVICE_FILE, &policy)?;
+        let delegation = read_delegation_in(dir, &policy)?;
+        let principal_id = read_principal_id_in(dir, &policy)?;
+        let retired = read_history_in(dir, &policy)?.retired;
+        let rotations = read_rotations_in(dir, &policy)?.rotations;
         Ok(Self {
             root,
             device,
@@ -548,6 +562,10 @@ impl IdentityKeys {
             return Err(KeyfileError::DeviceOnly(layout.device_dir().to_path_buf()));
         }
         files::check_layout(layout)?;
+        files::refuse_linked(layout.device_dir(), &[DELEGATION_FILE])?;
+        if new_device {
+            files::refuse_linked(layout.device_dir(), &[HISTORY_FILE, DEVICE_FILE])?;
+        }
         let _locks = files::lock_layout_exclusive(layout)?;
         let dir = layout.device_dir();
         let mut keys = Self::load_files(layout)?;
@@ -634,9 +652,20 @@ impl IdentityKeys {
         if layout.has_root() && !exists(&dir.join(AGENT_ID_FILE)) {
             return Err(KeyfileError::OrphanRoot(dir.to_path_buf()));
         }
-        // A symlink or a loose directory is refused, never renamed over.
+        // An existing path is checked under the layout's policy, then must not be
+        // a symlink: a rename cannot replace a link to a directory atomically, and
+        // the link's target must stay as it is. Refused before any temporary
+        // directory, dead-temp cleanup or `.lock` removal.
+        let policy = layout.storage_policy();
         match fs::symlink_metadata(dir) {
-            Ok(_) => private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default())?,
+            Ok(meta) => {
+                private_fs::check_private_dir(dir, &policy)?;
+                if meta.file_type().is_symlink() {
+                    return Err(KeyfileError::InvalidLayout(
+                        "cannot create an identity through a symlinked directory",
+                    ));
+                }
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(crate::error::io(dir, error)),
         }
@@ -706,7 +735,11 @@ impl IdentityKeys {
                 }
             }
         }
-        let keys = Self::init(&temp, now, ttl_seconds)?;
+        let keys = Self::init_at(
+            &IdentityLayout::single(&temp).with_storage_policy(policy),
+            now,
+            ttl_seconds,
+        )?;
         fs::File::open(&temp)
             .and_then(|f| f.sync_all())
             .map_err(|e| crate::error::io(&temp, e))?;
@@ -757,6 +790,7 @@ impl IdentityKeys {
             return Err(KeyfileError::DeviceOnly(dir.to_path_buf()));
         }
         files::check_layout(&layout)?;
+        files::refuse_linked(dir, &DEVICE_SIDE_FILES)?;
         // Refused before the lock file is created: a refusal writes nothing.
         let refused = |root: &KeyDuo| refuse == Some(&principal_id(root));
         if !exists(&dir.join(AGENT_ID_FILE)) && refused(&read_duo(dir, ROOT_FILE)?) {
@@ -826,7 +860,7 @@ impl IdentityKeys {
         match fs::symlink_metadata(dir) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(crate::error::io(dir, error)),
-            Ok(_) => private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default())?,
+            Ok(_) => private_fs::check_private_dir(dir, &layout.storage_policy())?,
         }
         if !exists(&dir.join(AGENT_ID_FILE)) {
             return Ok(None);
@@ -837,17 +871,19 @@ impl IdentityKeys {
     /// True when `dir` exists and holds the `agent_id` marker. Unchanged from
     /// 0.8.0: it does not look for `root.jwk.json`.
     pub fn exists(dir: &Path) -> bool {
-        private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default()).is_ok() && exists(&dir.join(AGENT_ID_FILE))
+        private_fs::check_private_dir(dir, &KeyStoragePolicy::default()).is_ok()
+            && exists(&dir.join(AGENT_ID_FILE))
     }
 
     /// For a split layout: true when `agent_id` is in `device_dir` and
     /// `root.jwk.json` is in `root_dir`, both being private directories. For a
     /// single layout it is [`IdentityKeys::exists`].
     pub fn exists_at(layout: &IdentityLayout) -> bool {
-        private_fs::check_private_dir(layout.device_dir(), &crate::KeyStoragePolicy::default()).is_ok()
+        let policy = layout.storage_policy();
+        private_fs::check_private_dir(layout.device_dir(), &policy).is_ok()
             && exists(&layout.device_dir().join(AGENT_ID_FILE))
             && (!layout.is_split()
-                || (private_fs::check_private_dir(layout.root_dir(), &crate::KeyStoragePolicy::default()).is_ok()
+                || (private_fs::check_private_dir(layout.root_dir(), &policy).is_ok()
                     && exists(&layout.root_dir().join(ROOT_FILE))))
     }
 
@@ -893,9 +929,11 @@ impl IdentityKeys {
         )?;
         if let Some(layout) = layout {
             files::check_layout(layout)?;
+            files::refuse_linked(layout.device_dir(), &[DELEGATION_FILE])?;
             let _locks = files::lock_layout_exclusive(layout)?;
-            let disk_root = read_duo(layout.root_dir(), ROOT_FILE)?;
-            let disk_device = read_duo(layout.device_dir(), DEVICE_FILE)?;
+            let policy = layout.storage_policy();
+            let disk_root = read_duo_in(layout.root_dir(), ROOT_FILE, &policy)?;
+            let disk_device = read_duo_in(layout.device_dir(), DEVICE_FILE, &policy)?;
             if signing_public(&disk_root) != signing_public(&self.root)
                 || encryption_public(&disk_root) != encryption_public(&self.root)
                 || signing_public(&disk_device) != signing_public(&self.device)
@@ -950,6 +988,8 @@ impl IdentityKeys {
             return Err(KeyfileError::DeviceOnly(layout.device_dir().to_path_buf()));
         }
         files::check_layout(layout)?;
+        files::refuse_linked(layout.root_dir(), &[ROOT_FILE])?;
+        files::refuse_linked(layout.device_dir(), &[ROTATIONS_FILE])?;
         let _locks = files::lock_layout_exclusive(layout)?;
         let keys = Self::load_locked(layout)?;
         keys.check_root_current()?;
@@ -992,7 +1032,7 @@ pub fn read_principal(dir: &Path) -> Result<Option<PrincipalId>, KeyfileError> {
     match fs::symlink_metadata(dir) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(crate::error::io(dir, error)),
-        Ok(_) => private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default())?,
+        Ok(_) => private_fs::check_private_dir(dir, &KeyStoragePolicy::default())?,
     }
     if !exists(&dir.join(AGENT_ID_FILE)) {
         return Ok(None);
@@ -1028,12 +1068,20 @@ impl DeviceKeys {
     /// Reads only the device, delegation, principal id, and device history files.
     /// The root and rotation files are never opened or inspected.
     pub fn load(dir: &Path) -> Result<Self, KeyfileError> {
-        private_fs::check_private_dir(dir, &crate::KeyStoragePolicy::default())?;
-        let _lock = files::lock_shared(dir)?;
-        let device = read_duo(dir, DEVICE_FILE)?;
-        let delegation = read_delegation(dir)?;
-        let principal_id = read_principal_id(dir)?;
-        let retired = read_history(dir)?.retired;
+        Self::load_at(&IdentityLayout::single(dir))
+    }
+
+    /// [`DeviceKeys::load`] for a layout: only `device_dir` is read, under the
+    /// layout's storage policy.
+    pub fn load_at(layout: &IdentityLayout) -> Result<Self, KeyfileError> {
+        let dir = layout.device_dir();
+        let policy = layout.storage_policy();
+        private_fs::check_private_dir(dir, &policy)?;
+        let _lock = files::lock_shared(dir, &policy)?;
+        let device = read_duo_in(dir, DEVICE_FILE, &policy)?;
+        let delegation = read_delegation_in(dir, &policy)?;
+        let principal_id = read_principal_id_in(dir, &policy)?;
+        let retired = read_history_in(dir, &policy)?.retired;
         check_delegation(&device, &delegation)?;
         Ok(Self {
             device,
@@ -1121,7 +1169,7 @@ mod crash_tests {
     //! which is thread-local, so they must live in the crate.
 
     use super::*;
-    use crate::files::fail_writes_to;
+    use crate::files::{fail_writes_to, read_history};
     use identity_crypto::verify_p256;
 
     fn private_dir() -> tempfile::TempDir {

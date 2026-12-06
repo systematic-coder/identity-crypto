@@ -59,12 +59,24 @@ fn device_load_reports_delegation_mismatch() {
 }
 
 #[test]
-fn device_load_refuses_loose_dir() {
+fn device_keys_load_accepts_a_0755_dir_by_default() {
     let d = dir();
     IdentityKeys::init(d.path(), 1_000, 100).unwrap();
     fs::set_permissions(d.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    DeviceKeys::load(d.path()).unwrap();
+}
+
+#[test]
+fn device_keys_load_at_uses_the_layout_policy() {
+    let d = dir();
+    IdentityKeys::init(d.path(), 1_000, 100).unwrap();
+    fs::set_permissions(d.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let layout = IdentityLayout::single(d.path()).with_storage_policy(KeyStoragePolicy {
+        refuse_group_or_other_access: true,
+        ..Default::default()
+    });
     assert!(matches!(
-        DeviceKeys::load(d.path()),
+        DeviceKeys::load_at(&layout),
         Err(KeyfileError::InsecureDir(_))
     ));
 }

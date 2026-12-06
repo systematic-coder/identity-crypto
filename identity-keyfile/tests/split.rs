@@ -369,3 +369,26 @@ fn exists_on_a_device_only_folder_is_true_as_in_0_8_0() {
     assert!(IdentityKeys::exists(&s.dev));
     assert!(!IdentityKeys::exists_at(&s.layout));
 }
+
+#[test]
+fn a_symlinked_root_counts_as_present_by_default() {
+    let s = split();
+    fs::create_dir(&s.root).unwrap();
+    fs::set_permissions(&s.root, fs::Permissions::from_mode(0o700)).unwrap();
+    let real = s._parent.path().join("elsewhere.jwk.json");
+    write_duo(s._parent.path(), "elsewhere.jwk.json", &generate()).unwrap();
+    symlink(&real, s.root.join(ROOT_FILE)).unwrap();
+    let before = fs::read(&real).unwrap();
+    assert!(s.layout.has_root());
+    assert!(matches!(
+        IdentityKeys::create_or_load_at(&s.layout, NOW, TTL),
+        Err(KeyfileError::OrphanRoot(p)) if p == s.root
+    ));
+    assert_eq!(fs::read_link(s.root.join(ROOT_FILE)).unwrap(), real);
+    assert_eq!(fs::read(&real).unwrap(), before);
+    let strict = s.layout.clone().with_storage_policy(KeyStoragePolicy {
+        refuse_symlinks: true,
+        ..Default::default()
+    });
+    assert!(!strict.has_root());
+}

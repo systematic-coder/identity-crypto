@@ -710,62 +710,109 @@ fn insecure<T>(result: Result<T, KeyfileError>) -> bool {
     matches!(result, Err(KeyfileError::InsecureDir(_)))
 }
 
+fn loose_layout(dir: &Path) -> IdentityLayout {
+    IdentityLayout::single(dir).with_storage_policy(KeyStoragePolicy {
+        refuse_group_or_other_access: true,
+        ..Default::default()
+    })
+}
+
+fn no_link_layout(dir: &Path) -> IdentityLayout {
+    IdentityLayout::single(dir).with_storage_policy(KeyStoragePolicy {
+        refuse_symlinks: true,
+        ..Default::default()
+    })
+}
+
 #[test]
-fn create_or_load_refuses_a_loose_directory() {
+fn a_0755_directory_is_used_by_default() {
     let (_parent, dir) = loose_identity();
-    assert!(insecure(IdentityKeys::create_or_load(&dir, NOW, TTL)));
+    IdentityKeys::create_or_load(&dir, NOW, TTL).unwrap();
+    IdentityKeys::load_verified(&dir).unwrap();
+    assert!(IdentityKeys::load_existing(&dir).unwrap().is_some());
+    assert!(IdentityKeys::exists(&dir));
+    assert!(read_principal(&dir).unwrap().is_some());
+    let mut keys = IdentityKeys::load_verified(&dir).unwrap();
+    assert!(keys
+        .renew_if_due(Some(&dir), NOW + 15 * DAY, TTL, 15 * DAY)
+        .unwrap());
     assert_eq!(mode(&dir), 0o755, "the mode is not repaired");
 }
 
 #[test]
-fn create_or_load_refuses_a_symlinked_directory() {
-    let (_parent, link) = linked_identity();
-    assert!(insecure(IdentityKeys::create_or_load(&link, NOW, TTL)));
+fn create_or_load_creates_in_a_missing_dir_under_a_0755_parent_by_default() {
+    let parent = tempfile::tempdir().unwrap();
+    fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = parent.path().join("daemon");
+    IdentityKeys::create_or_load(&dir, NOW, TTL).unwrap();
+    assert_eq!(mode(&dir), 0o700);
 }
 
 #[test]
-fn load_verified_refuses_a_loose_directory() {
+fn create_or_load_refuses_a_loose_directory_with_the_flag() {
     let (_parent, dir) = loose_identity();
-    assert!(insecure(IdentityKeys::load_verified(&dir)));
+    let before: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(insecure(IdentityKeys::create_or_load_at(&loose_layout(&dir), NOW, TTL)));
+    assert_eq!(mode(&dir), 0o755, "the mode is not repaired");
+    let after: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(before.len(), after.len());
 }
 
 #[test]
-fn load_verified_refuses_a_symlinked_directory() {
-    let (_parent, link) = linked_identity();
-    assert!(insecure(IdentityKeys::load_verified(&link)));
-}
-
-#[test]
-fn load_existing_refuses_a_loose_directory() {
+fn the_other_loaders_refuse_a_loose_directory_with_the_flag() {
     let (_parent, dir) = loose_identity();
-    assert!(insecure(IdentityKeys::load_existing(&dir)));
-}
-
-#[test]
-fn load_existing_refuses_a_symlinked_directory() {
-    let (_parent, link) = linked_identity();
-    assert!(insecure(IdentityKeys::load_existing(&link)));
-}
-
-#[test]
-fn exists_is_false_for_a_loose_directory() {
-    let (_parent, dir) = loose_identity();
-    assert!(!IdentityKeys::exists(&dir));
-}
-
-#[test]
-fn read_principal_refuses_a_loose_directory() {
-    let (_parent, dir) = loose_identity();
-    assert!(insecure(read_principal(&dir)));
-}
-
-#[test]
-fn renew_if_due_refuses_a_loose_directory() {
-    let (_parent, dir) = loose_identity();
+    let layout = loose_layout(&dir);
+    assert!(insecure(IdentityKeys::load_verified_at(&layout)));
+    assert!(insecure(IdentityKeys::load_existing_at(&layout)));
+    assert!(!IdentityKeys::exists_at(&layout));
     let mut keys = IdentityKeys::init(&dir.with_file_name("other"), NOW, TTL).unwrap();
     let file = dir.join(DELEGATION_FILE);
     let before = fs::read(&file).unwrap();
-    let result = keys.renew_if_due(Some(&dir), NOW + 15 * DAY, TTL, 15 * DAY);
+    let result = keys.renew_if_due_at(Some(&layout), NOW + 15 * DAY, TTL, 15 * DAY);
     assert!(insecure(result));
     assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn a_symlinked_directory_is_used_by_default() {
+    let (_parent, link) = linked_identity();
+    IdentityKeys::create_or_load(&link, NOW, TTL).unwrap();
+    IdentityKeys::load_verified(&link).unwrap();
+    assert!(IdentityKeys::load_existing(&link).unwrap().is_some());
+}
+
+#[test]
+fn a_symlinked_directory_is_refused_with_the_flag() {
+    let (_parent, link) = linked_identity();
+    let layout = no_link_layout(&link);
+    assert!(insecure(IdentityKeys::create_or_load_at(&layout, NOW, TTL)));
+    assert!(insecure(IdentityKeys::load_verified_at(&layout)));
+    assert!(insecure(IdentityKeys::load_existing_at(&layout)));
+}
+
+#[test]
+fn create_or_load_refuses_to_create_through_an_empty_symlinked_dir() {
+    for policy in [KeyStoragePolicy::default(), KeyStoragePolicy { refuse_symlinks: true, ..Default::default() }] {
+        let parent = parent();
+        let target = parent.path().join("target");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+        // Only a lock file: the cleanup path must not touch it through the link.
+        fs::write(target.join(LOCK_FILE), b"").unwrap();
+        fs::set_permissions(target.join(LOCK_FILE), fs::Permissions::from_mode(0o600)).unwrap();
+        let link = parent.path().join("link");
+        symlink(&target, &link).unwrap();
+        let layout = IdentityLayout::single(&link).with_storage_policy(policy);
+        let result = IdentityKeys::create_or_load_at(&layout, NOW, TTL);
+        if policy.refuse_symlinks {
+            assert!(insecure(result));
+        } else {
+            assert!(matches!(result, Err(KeyfileError::InvalidLayout(_))), "{:?}", result.err());
+        }
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        let names: Vec<_> = fs::read_dir(&target).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(LOCK_FILE)], ".lock in the target survives");
+        assert!(temp_siblings(&link).is_empty());
+    }
 }

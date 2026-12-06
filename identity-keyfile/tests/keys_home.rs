@@ -97,3 +97,16 @@ fn locate_with_follows_the_xdg_rule() {
         );
     }
 }
+
+#[test]
+fn devices_lists_a_symlinked_device_dir_and_skips_a_dangling_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = KeysHome::at(tmp.path().join("home"));
+    let devices = tmp.path().join("home").join("devices");
+    fs::create_dir_all(&devices).unwrap();
+    let real = tmp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, devices.join("linked")).unwrap();
+    std::os::unix::fs::symlink(tmp.path().join("nowhere"), devices.join("dangling")).unwrap();
+    assert_eq!(home.devices().unwrap(), vec!["linked"]);
+}

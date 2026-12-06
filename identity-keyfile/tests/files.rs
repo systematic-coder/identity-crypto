@@ -180,33 +180,58 @@ fn dangling_history_symlink_is_an_error_not_empty() {
     fs::remove_file(&history).unwrap();
     symlink(dir.path().join("nowhere.json"), &history).unwrap();
     assert!(
-        IdentityKeys::load(dir.path()).is_err(),
+        matches!(
+            IdentityKeys::load(dir.path()),
+            Err(KeyfileError::Missing(ref p)) if p == &history
+        ),
         "a broken link is not an empty history"
     );
 }
 
+fn loose_policy() -> IdentityLayout {
+    IdentityLayout::single(Path::new("/unused")).with_storage_policy(KeyStoragePolicy {
+        refuse_group_or_other_access: true,
+        ..Default::default()
+    })
+}
+
 #[test]
-fn loose_existing_dir_is_refused() {
+fn a_0755_existing_dir_is_used_by_default() {
+    let dir = tempdir();
+    let path = dir.path().join("agent");
+    fs::create_dir(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    IdentityKeys::init(&path, 1, 20).unwrap();
+    IdentityKeys::load(&path).unwrap();
+    IdentityKeys::renew(&path, 2, 20, false).unwrap();
+    IdentityKeys::rotate_device(&path, 3, 20).unwrap();
+    IdentityKeys::rotate_root(&path, 4).unwrap();
+    assert_eq!(mode(&path), 0o755, "an existing dir is never changed");
+}
+
+#[test]
+fn a_loose_existing_dir_is_refused_with_the_flag() {
     let dir = tempdir();
     let path = dir.path().join("agent");
     IdentityKeys::init(&path, 1, 20).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     let before = snapshot(&path);
+    let layout = IdentityLayout::single(&path).with_storage_policy(loose_policy().storage_policy());
 
     assert!(matches!(
-        IdentityKeys::load(&path),
+        IdentityKeys::load_at(&layout),
         Err(KeyfileError::InsecureDir(_))
     ));
     assert!(matches!(
-        IdentityKeys::renew(&path, 2, 20, false),
+        IdentityKeys::renew_at(&layout, 2, 20, false),
         Err(KeyfileError::InsecureDir(_))
     ));
     assert!(matches!(
-        IdentityKeys::rotate_device(&path, 2, 20),
+        IdentityKeys::rotate_device_at(&layout, 2, 20),
         Err(KeyfileError::InsecureDir(_))
     ));
     assert!(matches!(
-        IdentityKeys::rotate_root(&path, 2),
+        IdentityKeys::rotate_root_at(&layout, 2),
         Err(KeyfileError::InsecureDir(_))
     ));
     assert_eq!(
@@ -218,8 +243,9 @@ fn loose_existing_dir_is_refused() {
     let fresh = dir.path().join("loose-fresh");
     fs::create_dir(&fresh).unwrap();
     fs::set_permissions(&fresh, fs::Permissions::from_mode(0o755)).unwrap();
+    let fresh_layout = IdentityLayout::single(&fresh).with_storage_policy(layout.storage_policy());
     assert!(matches!(
-        IdentityKeys::init(&fresh, 1, 20),
+        IdentityKeys::init_at(&fresh_layout, 1, 20),
         Err(KeyfileError::InsecureDir(_))
     ));
     assert!(

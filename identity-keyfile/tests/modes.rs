@@ -23,6 +23,18 @@ fn made() -> (tempfile::TempDir, PathBuf) {
     (parent, dir)
 }
 
+fn policy_layout(dir: &Path, policy: KeyStoragePolicy) -> IdentityLayout {
+    IdentityLayout::single(dir).with_storage_policy(policy)
+}
+
+fn loose() -> KeyStoragePolicy {
+    KeyStoragePolicy { refuse_group_or_other_access: true, ..Default::default() }
+}
+
+fn no_links() -> KeyStoragePolicy {
+    KeyStoragePolicy { refuse_symlinks: true, ..Default::default() }
+}
+
 fn insecure_file(result: Result<IdentityKeys, KeyfileError>, expected: &Path) {
     match result {
         Err(KeyfileError::InsecureFile(found)) => assert_eq!(found, expected),
@@ -32,12 +44,22 @@ fn insecure_file(result: Result<IdentityKeys, KeyfileError>, expected: &Path) {
 }
 
 #[test]
-fn loose_key_file_in_private_dir_refused() {
+fn a_0644_key_file_loads_by_default() {
+    for name in [DEVICE_FILE, ROOT_FILE] {
+        let (_parent, dir) = made();
+        chmod(&dir.join(name), 0o644);
+        IdentityKeys::load(&dir).unwrap();
+        read_duo(&dir, name).unwrap();
+    }
+}
+
+#[test]
+fn a_0644_key_file_is_refused_with_the_flag() {
     for name in [DEVICE_FILE, ROOT_FILE] {
         let (_parent, dir) = made();
         let file = dir.join(name);
         chmod(&file, 0o644);
-        insecure_file(IdentityKeys::load(&dir), &file);
+        insecure_file(IdentityKeys::load_at(&policy_layout(&dir, loose())), &file);
     }
 }
 
@@ -64,10 +86,18 @@ fn loose_public_file_in_private_dir_loads() {
 }
 
 #[test]
-fn loose_identity_dir_refused() {
+fn a_0755_identity_dir_loads_by_default() {
     let (_parent, dir) = made();
     chmod(&dir, 0o755);
-    match IdentityKeys::load(&dir) {
+    IdentityKeys::load(&dir).unwrap();
+    IdentityKeys::load_verified(&dir).unwrap();
+}
+
+#[test]
+fn a_0755_identity_dir_is_refused_with_the_flag() {
+    let (_parent, dir) = made();
+    chmod(&dir, 0o755);
+    match IdentityKeys::load_at(&policy_layout(&dir, loose())) {
         Err(KeyfileError::InsecureDir(found)) => assert_eq!(found, dir),
         Err(other) => panic!("expected InsecureDir, got error {other}"),
         Ok(_) => panic!("expected InsecureDir, but the identity loaded"),
@@ -75,13 +105,68 @@ fn loose_identity_dir_refused() {
 }
 
 #[test]
-fn symlinked_key_file_refused() {
+fn a_symlinked_key_file_loads_by_default() {
     let (parent, dir) = made();
     let file = dir.join(DEVICE_FILE);
     let real = parent.path().join("elsewhere.jwk.json");
     fs::rename(&file, &real).unwrap();
     symlink(&real, &file).unwrap();
-    insecure_file(IdentityKeys::load(&dir), &file);
+    IdentityKeys::load(&dir).unwrap();
+}
+
+#[test]
+fn a_symlinked_key_file_is_refused_with_the_flag() {
+    let (parent, dir) = made();
+    let file = dir.join(DEVICE_FILE);
+    let real = parent.path().join("elsewhere.jwk.json");
+    fs::rename(&file, &real).unwrap();
+    symlink(&real, &file).unwrap();
+    insecure_file(
+        IdentityKeys::load_at(&policy_layout(&dir, no_links())),
+        &file,
+    );
+}
+
+#[test]
+fn a_symlinked_identity_dir_loads_by_default() {
+    let (parent, dir) = made();
+    let link = parent.path().join("linked");
+    symlink(&dir, &link).unwrap();
+    IdentityKeys::load(&link).unwrap();
+    IdentityKeys::renew(&link, NOW + 1, TTL, false).unwrap();
+    IdentityKeys::create_or_load(&link, NOW + 2, TTL).unwrap();
+}
+
+#[test]
+fn a_write_over_a_symlinked_key_file_is_refused_under_any_policy() {
+    for policy in [KeyStoragePolicy::default(), KeyStoragePolicy { refuse_symlinks: false, ..KeyStoragePolicy::all() }] {
+        let (parent, dir) = made();
+        let file = dir.join(DEVICE_FILE);
+        let real = parent.path().join("elsewhere.jwk.json");
+        fs::rename(&file, &real).unwrap();
+        symlink(&real, &file).unwrap();
+        let layout = policy_layout(&dir, policy);
+        let target_before = fs::read(&real).unwrap();
+        let keys = IdentityKeys::load_at(&layout).unwrap();
+
+        let refused = |r: Result<(), KeyfileError>, what: &str| {
+            assert!(matches!(r, Err(KeyfileError::NotAFile(ref p)) if p == &file), "{what}: {r:?}");
+        };
+        refused(IdentityKeys::rotate_device_at(&layout, NOW + 1, TTL).map(|_| ()), "rotate_device");
+        refused(keys.save_at(&layout), "save");
+        // renew without a new device only re-signs the delegation: allowed.
+        IdentityKeys::renew_at(&layout, NOW + 2, TTL, false).unwrap();
+
+        assert!(fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&file).unwrap(), real);
+        assert_eq!(fs::read(&real).unwrap(), target_before);
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
 }
 
 #[test]
@@ -101,12 +186,8 @@ fn oversize_delegation_refused() {
 }
 
 #[test]
-fn read_duo_now_refuses_loose_file() {
+fn read_duo_reads_a_loose_file_by_default() {
     let (_parent, dir) = made();
     chmod(&dir.join(DEVICE_FILE), 0o644);
-    match read_duo(&dir, DEVICE_FILE) {
-        Err(KeyfileError::InsecureFile(found)) => assert_eq!(found, dir.join(DEVICE_FILE)),
-        Err(other) => panic!("expected InsecureFile, got error {other}"),
-        Ok(_) => panic!("expected InsecureFile, but the file was read"),
-    }
+    read_duo(&dir, DEVICE_FILE).unwrap();
 }

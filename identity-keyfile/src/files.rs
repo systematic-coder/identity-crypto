@@ -1,5 +1,6 @@
 use crate::error::{io, KeyfileError};
 use crate::layout::IdentityLayout;
+use crate::storage_policy::KeyStoragePolicy;
 use identity_crypto::jwk_duo::{KeyDuo, KeyDuoSerializer};
 use identity_crypto::{pb, PrincipalId};
 use std::fs::{self, File};
@@ -56,12 +57,15 @@ fn parent_dir(p: &Path) -> &Path {
 }
 
 /// Reads a public file through `private_fs::read_regular_file`. A missing file is `Missing`.
-fn read_public(p: &Path) -> Result<Vec<u8>, KeyfileError> {
-    private_fs::read_regular_file(p, MAX_PUBLIC_FILE_BYTES, &crate::KeyStoragePolicy::default())
+fn read_public(p: &Path, policy: &KeyStoragePolicy) -> Result<Vec<u8>, KeyfileError> {
+    private_fs::read_regular_file(p, MAX_PUBLIC_FILE_BYTES, policy)
 }
 
-fn parse<T: serde::de::DeserializeOwned>(p: &Path) -> Result<T, KeyfileError> {
-    serde_json::from_slice(&read_public(p)?).map_err(|e| KeyfileError::Parse {
+fn parse<T: serde::de::DeserializeOwned>(
+    p: &Path,
+    policy: &KeyStoragePolicy,
+) -> Result<T, KeyfileError> {
+    serde_json::from_slice(&read_public(p, policy)?).map_err(|e| KeyfileError::Parse {
         path: p.to_path_buf(),
         msg: e.to_string(),
     })
@@ -93,9 +97,19 @@ pub fn write_duo(dir: &Path, name: &str, duo: &KeyDuo) -> Result<(), KeyfileErro
     write_private(&p, text.as_bytes())
 }
 
+/// Reads a key set under the default storage policy.
 pub fn read_duo(dir: &Path, name: &str) -> Result<KeyDuo, KeyfileError> {
+    read_duo_in(dir, name, &KeyStoragePolicy::default())
+}
+
+/// [`read_duo`] under `policy`.
+pub(crate) fn read_duo_in(
+    dir: &Path,
+    name: &str,
+    policy: &KeyStoragePolicy,
+) -> Result<KeyDuo, KeyfileError> {
     let p = path(dir, name);
-    let bytes = private_fs::read_private_file(&p, MAX_KEY_FILE_BYTES, &crate::KeyStoragePolicy::default())?;
+    let bytes = private_fs::read_private_file(&p, MAX_KEY_FILE_BYTES, policy)?;
     let text = std::str::from_utf8(&bytes).map_err(|e| KeyfileError::Parse {
         path: p.clone(),
         msg: e.to_string(),
@@ -108,7 +122,7 @@ pub fn read_duo(dir: &Path, name: &str) -> Result<KeyDuo, KeyfileError> {
 
 /// Reads one private key-set file at an arbitrary path.
 pub fn read_duo_file(path: &Path) -> Result<KeyDuo, KeyfileError> {
-    let bytes = match private_fs::read_private_file(path, MAX_KEY_FILE_BYTES, &crate::KeyStoragePolicy::default()) {
+    let bytes = match private_fs::read_private_file(path, MAX_KEY_FILE_BYTES, &KeyStoragePolicy::default()) {
         Ok(bytes) => bytes,
         Err(KeyfileError::NotAFile(_) | KeyfileError::TooLarge { .. }) => {
             return Err(KeyfileError::NotAKeySet(path.to_path_buf()))
@@ -126,7 +140,14 @@ pub fn write_delegation(dir: &Path, delegation: &pb::KeyDelegation) -> Result<()
 }
 
 pub fn read_delegation(dir: &Path) -> Result<pb::KeyDelegation, KeyfileError> {
-    parse(&path(dir, DELEGATION_FILE))
+    read_delegation_in(dir, &KeyStoragePolicy::default())
+}
+
+pub(crate) fn read_delegation_in(
+    dir: &Path,
+    policy: &KeyStoragePolicy,
+) -> Result<pb::KeyDelegation, KeyfileError> {
+    parse(&path(dir, DELEGATION_FILE), policy)
 }
 
 pub fn write_history(dir: &Path, history: &pb::DeviceHistory) -> Result<(), KeyfileError> {
@@ -136,7 +157,14 @@ pub fn write_history(dir: &Path, history: &pb::DeviceHistory) -> Result<(), Keyf
 /// The retired-device history. A missing file is an empty history. A file that
 /// exists but cannot be read or parsed is an error, never an empty history.
 pub fn read_history(dir: &Path) -> Result<pb::DeviceHistory, KeyfileError> {
-    read_optional(dir, HISTORY_FILE)
+    read_history_in(dir, &KeyStoragePolicy::default())
+}
+
+pub(crate) fn read_history_in(
+    dir: &Path,
+    policy: &KeyStoragePolicy,
+) -> Result<pb::DeviceHistory, KeyfileError> {
+    read_optional(dir, HISTORY_FILE, policy)
 }
 
 pub fn write_rotations(dir: &Path, rotations: &pb::RootRotations) -> Result<(), KeyfileError> {
@@ -146,7 +174,14 @@ pub fn write_rotations(dir: &Path, rotations: &pb::RootRotations) -> Result<(), 
 /// The root rotation chain. A missing file is an empty chain. A file that
 /// exists but cannot be read or parsed is an error.
 pub fn read_rotations(dir: &Path) -> Result<pb::RootRotations, KeyfileError> {
-    read_optional(dir, ROTATIONS_FILE)
+    read_rotations_in(dir, &KeyStoragePolicy::default())
+}
+
+pub(crate) fn read_rotations_in(
+    dir: &Path,
+    policy: &KeyStoragePolicy,
+) -> Result<pb::RootRotations, KeyfileError> {
+    read_optional(dir, ROTATIONS_FILE, policy)
 }
 
 pub fn write_principal_id(dir: &Path, id: &PrincipalId) -> Result<(), KeyfileError> {
@@ -154,8 +189,15 @@ pub fn write_principal_id(dir: &Path, id: &PrincipalId) -> Result<(), KeyfileErr
 }
 
 pub fn read_principal_id(dir: &Path) -> Result<PrincipalId, KeyfileError> {
+    read_principal_id_in(dir, &KeyStoragePolicy::default())
+}
+
+pub(crate) fn read_principal_id_in(
+    dir: &Path,
+    policy: &KeyStoragePolicy,
+) -> Result<PrincipalId, KeyfileError> {
     let p = path(dir, AGENT_ID_FILE);
-    let text = String::from_utf8(read_public(&p)?).map_err(|e| KeyfileError::Parse {
+    let text = String::from_utf8(read_public(&p, policy)?).map_err(|e| KeyfileError::Parse {
         path: p.clone(),
         msg: e.to_string(),
     })?;
@@ -180,30 +222,51 @@ fn write_json<T: serde::Serialize>(dir: &Path, name: &str, value: &T) -> Result<
 fn read_optional<T: serde::de::DeserializeOwned + Default>(
     dir: &Path,
     name: &str,
+    policy: &KeyStoragePolicy,
 ) -> Result<T, KeyfileError> {
     let p = path(dir, name);
     match fs::symlink_metadata(&p) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(io(&p, e)),
-        Ok(_) => parse(&p),
+        Ok(_) => parse(&p, policy),
     }
+}
+
+/// Refuses (`NotAFile`) when any of `names` in `dir` is a symlink. A write
+/// replaces a file by rename and so would replace the link, taking the key out
+/// of the place its owner chose. Checked before any write of an operation.
+/// Applies under every policy.
+pub(crate) fn refuse_linked(dir: &Path, names: &[&str]) -> Result<(), KeyfileError> {
+    for name in names {
+        let p = path(dir, name);
+        match fs::symlink_metadata(&p) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(KeyfileError::NotAFile(p)),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(io(&p, e)),
+        }
+    }
+    Ok(())
 }
 
 /// Creates the agent directory (mode 0700) when it is missing, then checks it.
 /// Used by `init` and `save`, the operations that may create the directory.
-pub(crate) fn ensure_dir(dir: &Path) -> Result<(), KeyfileError> {
-    private_fs::create_private_dir(dir, &crate::KeyStoragePolicy::default())
+pub(crate) fn ensure_dir(dir: &Path, policy: &KeyStoragePolicy) -> Result<(), KeyfileError> {
+    private_fs::create_private_dir(dir, policy)
 }
 
-fn open_lock_file(dir: &Path) -> Result<File, KeyfileError> {
-    private_fs::open_private_lock_file(&dir.join(LOCK_FILE), &crate::KeyStoragePolicy::default())
+fn open_lock_file(dir: &Path, policy: &KeyStoragePolicy) -> Result<File, KeyfileError> {
+    private_fs::open_private_lock_file(&dir.join(LOCK_FILE), policy)
 }
 
 /// The exclusive advisory lock for a mutation. It is held until the returned
 /// `File` is dropped, so the caller keeps it alive for the whole operation.
-pub(crate) fn lock_exclusive(dir: &Path) -> Result<File, KeyfileError> {
+pub(crate) fn lock_exclusive(
+    dir: &Path,
+    policy: &KeyStoragePolicy,
+) -> Result<File, KeyfileError> {
     let lock_path = path(dir, LOCK_FILE);
-    let file = open_lock_file(dir)?;
+    let file = open_lock_file(dir, policy)?;
     file.lock().map_err(|e| io(&lock_path, e))?;
     Ok(file)
 }
@@ -211,9 +274,12 @@ pub(crate) fn lock_exclusive(dir: &Path) -> Result<File, KeyfileError> {
 /// The shared advisory lock for a read. When `.lock` cannot be created because
 /// the directory is read-only, returns `None` and the caller reads without a
 /// lock. Any other failure is an error.
-pub(crate) fn lock_shared(dir: &Path) -> Result<Option<File>, KeyfileError> {
+pub(crate) fn lock_shared(
+    dir: &Path,
+    policy: &KeyStoragePolicy,
+) -> Result<Option<File>, KeyfileError> {
     let lock_path = path(dir, LOCK_FILE);
-    match open_lock_file(dir) {
+    match open_lock_file(dir, policy) {
         Ok(file) => {
             file.lock_shared().map_err(|e| io(&lock_path, e))?;
             Ok(Some(file))
@@ -232,40 +298,44 @@ pub(crate) fn lock_shared(dir: &Path) -> Result<Option<File>, KeyfileError> {
 
 /// Creates the layout's directories when missing and checks them.
 pub(crate) fn ensure_layout(layout: &IdentityLayout) -> Result<(), KeyfileError> {
+    let policy = layout.storage_policy();
     if layout.is_split() {
-        ensure_dir(layout.root_dir())?;
+        ensure_dir(layout.root_dir(), &policy)?;
     }
-    ensure_dir(layout.device_dir())
+    ensure_dir(layout.device_dir(), &policy)
 }
 
-/// Checks the layout's directories (0700, not a symlink); creates nothing.
+/// Checks the layout's directories under its storage policy; creates nothing.
 pub(crate) fn check_layout(layout: &IdentityLayout) -> Result<(), KeyfileError> {
+    let policy = layout.storage_policy();
     if layout.is_split() {
-        private_fs::check_private_dir(layout.root_dir(), &crate::KeyStoragePolicy::default())?;
+        private_fs::check_private_dir(layout.root_dir(), &policy)?;
     }
-    private_fs::check_private_dir(layout.device_dir(), &crate::KeyStoragePolicy::default())
+    private_fs::check_private_dir(layout.device_dir(), &policy)
 }
 
 /// Exclusive locks for an operation that touches the root: `root_dir/.lock`,
 /// then `device_dir/.lock`. A single layout has one lock, taken once (two
 /// `flock`s on one file from one process would deadlock).
 pub(crate) fn lock_layout_exclusive(layout: &IdentityLayout) -> Result<Vec<File>, KeyfileError> {
+    let policy = layout.storage_policy();
     let mut locks = Vec::new();
     if layout.is_split() {
-        locks.push(lock_exclusive(layout.root_dir())?);
+        locks.push(lock_exclusive(layout.root_dir(), &policy)?);
     }
-    locks.push(lock_exclusive(layout.device_dir())?);
+    locks.push(lock_exclusive(layout.device_dir(), &policy)?);
     Ok(locks)
 }
 
 /// Shared locks in the same order as [`lock_layout_exclusive`]. A directory
 /// whose `.lock` cannot be created (read-only) is read without one.
 pub(crate) fn lock_layout_shared(layout: &IdentityLayout) -> Result<Vec<File>, KeyfileError> {
+    let policy = layout.storage_policy();
     let mut locks = Vec::new();
     if layout.is_split() {
-        locks.extend(lock_shared(layout.root_dir())?);
+        locks.extend(lock_shared(layout.root_dir(), &policy)?);
     }
-    locks.extend(lock_shared(layout.device_dir())?);
+    locks.extend(lock_shared(layout.device_dir(), &policy)?);
     Ok(locks)
 }
 

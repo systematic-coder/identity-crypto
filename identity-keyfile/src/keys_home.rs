@@ -68,8 +68,9 @@ impl KeysHome {
         let mut names = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|error| io(&dir, error))?;
-            let file_type = entry.file_type().map_err(|error| io(entry.path(), error))?;
-            if file_type.is_dir() {
+            // `is_dir` follows a symlink: a linked device dir is listed, a dangling
+            // one is skipped (a load reports the problem).
+            if entry.path().is_dir() {
                 if let Some(name) = entry.file_name().to_str() {
                     names.push(name.to_owned());
                 }
