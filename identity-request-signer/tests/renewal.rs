@@ -52,6 +52,7 @@ fn setup(now: i64, ttl: i64) -> (Dir, DeviceState, Arc<LogSink>, Arc<TestClock>)
         &dir.path,
         &config.expected_principal,
         &[],
+        &identity_keyfile::KeyStoragePolicy::default(),
         dyn_clock,
         sink.sink(),
     )

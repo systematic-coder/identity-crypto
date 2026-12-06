@@ -16,6 +16,7 @@ fn signing(dir: &std::path::Path, server_id: Option<&str>) -> (Config, Signing) 
         dir,
         &config.expected_principal,
         &[],
+        &identity_keyfile::KeyStoragePolicy::default(),
         clock,
         LogSink::new().sink(),
     )

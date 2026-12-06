@@ -18,6 +18,7 @@ fn device(dir: &std::path::Path) -> DeviceState {
         dir,
         &config.expected_principal,
         &[],
+        &identity_keyfile::KeyStoragePolicy::default(),
         clock,
         LogSink::new().sink(),
     )

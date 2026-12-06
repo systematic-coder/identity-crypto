@@ -4,6 +4,7 @@ use crate::config::Config;
 use crate::error::SignerError;
 use crate::keys::DeviceState;
 use crate::signing::{Info, SignParams, Signing};
+use identity_keyfile::KeyStoragePolicy;
 use identity_request_auth::Clock;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
@@ -215,12 +216,15 @@ impl Server {
         clock: Arc<dyn Clock>,
         log: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Result<Server, SignerError> {
-        check_not_root(uid)?;
+        if config.storage_policy.refuse_running_as_root {
+            check_not_root(uid)?;
+        }
         config.validate()?;
         let device = Arc::new(DeviceState::load(
             &config.identity_dir,
             &config.expected_principal,
             &config.refuse_principals,
+            &config.storage_policy,
             clock,
             log.clone(),
         )?);
@@ -256,8 +260,10 @@ impl Server {
 
     pub fn bind(self) -> Result<BoundServer, SignerError> {
         let uid = identity_keyfile::private_fs::effective_uid();
-        check_not_root(uid)?;
-        prepare_socket_dir(&self.config.socket, uid)?;
+        if self.config.storage_policy.refuse_running_as_root {
+            check_not_root(uid)?;
+        }
+        prepare_socket_dir(&self.config.socket, uid, &self.config.storage_policy)?;
         // The socket is created 0600 from the start via a restrictive umask,
         // so there is no window where it is readable by others.
         let old_mask = unsafe { libc::umask(0o177) };
@@ -276,6 +282,7 @@ impl Server {
         let meta = std::fs::metadata(&self.config.socket).map_err(|_| {
             SignerError::SocketDir(String::from("the socket could not be inspected"))
         })?;
+        // Part of creating the socket private, so it applies under every policy.
         if std::os::unix::fs::MetadataExt::mode(&meta) & 0o777 != 0o600 {
             return Err(SignerError::SocketDir(String::from(
                 "the socket is not 0600",
@@ -299,18 +306,47 @@ pub fn check_not_root(uid: u32) -> Result<(), SignerError> {
     }
 }
 
-pub fn prepare_socket_dir(socket: &Path, uid: u32) -> Result<(), SignerError> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+/// Checks the socket's parent directory and clears a stale socket. The parent
+/// must exist and be a directory under every policy; under `policy` it is also
+/// refused when it is a symlink, group- or other-accessible, or owned by a user
+/// other than `uid`, each only when that flag is on. A non-socket at the socket
+/// path is refused under every policy. On a shared host a private (0700) parent
+/// is also the portable guard on systems where connect ignores the socket mode.
+pub fn prepare_socket_dir(
+    socket: &Path,
+    uid: u32,
+    policy: &KeyStoragePolicy,
+) -> Result<(), SignerError> {
+    use identity_keyfile::EntryFacts;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let refuse = || {
         SignerError::SocketDir(String::from(
-            "the socket parent directory must exist, be a real directory, be owned by the running uid and be private (0700)",
+            "the socket parent directory is refused by the storage policy",
         ))
     };
-    let parent = socket.parent().ok_or_else(refuse)?;
-    let meta = std::fs::symlink_metadata(parent).map_err(|_| {
+    let parent = socket
+        .parent()
+        .ok_or_else(|| SignerError::SocketDir(String::from("the socket path has no parent")))?;
+    let found = if policy.refuse_symlinks {
+        std::fs::symlink_metadata(parent)
+    } else {
+        std::fs::metadata(parent)
+    };
+    let meta = found.map_err(|_| {
         SignerError::SocketDir(String::from("the socket parent directory does not exist"))
     })?;
-    if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & 0o077 != 0 {
+    let is_symlink = meta.file_type().is_symlink();
+    if !meta.is_dir() && !is_symlink {
+        return Err(SignerError::SocketDir(String::from(
+            "the socket parent is not a directory",
+        )));
+    }
+    let facts = EntryFacts {
+        is_symlink,
+        mode: meta.mode(),
+        uid: meta.uid(),
+    };
+    if policy.refusal(&facts, uid).is_some() {
         return Err(refuse());
     }
     // A stale file at the socket path: a socket is removed, anything else refused.
@@ -320,7 +356,9 @@ pub fn prepare_socket_dir(socket: &Path, uid: u32) -> Result<(), SignerError> {
                 SignerError::SocketDir(String::from("the stale socket could not be removed"))
             })?;
         } else {
-            return Err(refuse());
+            return Err(SignerError::SocketDir(String::from(
+                "a file that is not a socket is at the socket path",
+            )));
         }
     }
     Ok(())

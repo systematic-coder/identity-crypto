@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use identity_keyfile::KeyStoragePolicy;
 use identity_request_auth::Clock;
 use identity_request_signer::{DeviceState, SignerError, RENEWAL_MARGIN_DAYS};
 use std::os::unix::fs::PermissionsExt;
@@ -63,7 +64,14 @@ impl RenewableDir {
 
 fn load_at(dir: &std::path::Path, clock: Arc<dyn Clock>) -> Result<DeviceState, SignerError> {
     let principal = principal_string(dir);
-    DeviceState::load(dir, &principal, &[], clock, LogSink::new().sink())
+    DeviceState::load(
+        dir,
+        &principal,
+        &[],
+        &identity_keyfile::KeyStoragePolicy::default(),
+        clock,
+        LogSink::new().sink(),
+    )
 }
 
 #[test]
@@ -81,6 +89,7 @@ fn principal_mismatch_is_refused() {
         dir.path(),
         "p256:does-not-match",
         &[],
+        &identity_keyfile::KeyStoragePolicy::default(),
         clock,
         LogSink::new().sink(),
     );
@@ -96,6 +105,7 @@ fn refused_principal_is_refused() {
         dir.path(),
         &principal,
         std::slice::from_ref(&principal),
+        &identity_keyfile::KeyStoragePolicy::default(),
         clock,
         LogSink::new().sink(),
     );
@@ -122,8 +132,15 @@ fn status_days_left_and_renewal_due_follow_the_delegation() {
     let clock = TestClock::new(T0);
     let sink = LogSink::new();
     let principal = principal_string(dir.path());
-    let state =
-        DeviceState::load(dir.path(), &principal, &[], clock.clone(), sink.sink()).expect("load");
+    let state = DeviceState::load(
+        dir.path(),
+        &principal,
+        &[],
+        &identity_keyfile::KeyStoragePolicy::default(),
+        clock.clone(),
+        sink.sink(),
+    )
+    .expect("load");
 
     let status = state.status();
     assert_eq!(status.not_after, T0 + ttl);
@@ -148,8 +165,15 @@ fn many_signs_log_the_renewal_warning_once_and_days_left_change_logs_again() {
     let clock = TestClock::new(T0);
     let sink = LogSink::new();
     let principal = principal_string(dir.path());
-    let state =
-        DeviceState::load(dir.path(), &principal, &[], clock.clone(), sink.sink()).expect("load");
+    let state = DeviceState::load(
+        dir.path(),
+        &principal,
+        &[],
+        &identity_keyfile::KeyStoragePolicy::default(),
+        clock.clone(),
+        sink.sink(),
+    )
+    .expect("load");
 
     // The first status in the renewal window logs once.
     let status = state.status();
@@ -227,6 +251,7 @@ fn a_delegation_for_a_different_device_is_ignored() {
         dir.path(),
         &principal_string(dir.path()),
         &[],
+        &identity_keyfile::KeyStoragePolicy::default(),
         TestClock::new(T0),
         sink.sink(),
     )
@@ -282,6 +307,7 @@ fn no_key_file_text_in_any_error_or_log_line() {
             dir.path(),
             "p256:other",
             std::slice::from_ref(&principal),
+            &identity_keyfile::KeyStoragePolicy::default(),
             TestClock::new(T0),
             LogSink::new().sink(),
         )
@@ -292,7 +318,14 @@ fn no_key_file_text_in_any_error_or_log_line() {
         }
     }
     let sink = LogSink::new();
-    let _ = DeviceState::load(dir.path(), &principal, &[], TestClock::new(T0), sink.sink());
+    let _ = DeviceState::load(
+        dir.path(),
+        &principal,
+        &[],
+        &identity_keyfile::KeyStoragePolicy::default(),
+        TestClock::new(T0),
+        sink.sink(),
+    );
     texts.extend(sink.lines());
     for text in &texts {
         for sample in &samples {
@@ -301,5 +334,124 @@ fn no_key_file_text_in_any_error_or_log_line() {
                 "a sample of the device key file leaked into: {text}"
             );
         }
+    }
+}
+
+fn load_with(
+    dir: &std::path::Path,
+    policy: &KeyStoragePolicy,
+    sink: &LogSink,
+) -> Result<DeviceState, SignerError> {
+    DeviceState::load(
+        dir,
+        &principal_string(dir),
+        &[],
+        policy,
+        TestClock::new(T0),
+        sink.sink(),
+    )
+}
+
+fn mode(dir: &std::path::Path, m: u32) {
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).expect("chmod");
+}
+
+#[test]
+fn device_state_load_accepts_a_0755_identity_dir_by_default() {
+    let dir = device_only_dir(T0, 86_400);
+    mode(dir.path(), 0o755);
+    load_with(dir.path(), &KeyStoragePolicy::default(), &LogSink::new()).expect("load");
+}
+
+#[test]
+fn device_state_load_refuses_a_0755_identity_dir_with_the_flag() {
+    let dir = device_only_dir(T0, 86_400);
+    mode(dir.path(), 0o755);
+    let policy = KeyStoragePolicy {
+        refuse_group_or_other_access: true,
+        ..Default::default()
+    };
+    let result = load_with(dir.path(), &policy, &LogSink::new());
+    assert!(matches!(result, Err(SignerError::Keys(_))));
+}
+
+#[test]
+fn refresh_follows_a_symlinked_delegation_by_default() {
+    let ttl = 91 * 86_400;
+    let renewable = RenewableDir::new(T0, ttl);
+    let dir = renewable.device_only.path();
+    let elsewhere = private_dir();
+    let real = elsewhere.path().join("delegation.json");
+    let link = dir.join(identity_keyfile::DELEGATION_FILE);
+    std::fs::rename(&link, &real).expect("move the delegation away");
+    std::os::unix::fs::symlink(&real, &link).expect("link it back");
+    let state = load_with(dir, &KeyStoragePolicy::default(), &LogSink::new()).expect("load");
+    assert_eq!(state.status().not_after, T0 + ttl);
+    let ttl2 = 10 * 86_400;
+    renewable.renew(T0, ttl2);
+    assert_eq!(
+        state.status().not_after,
+        T0 + ttl2,
+        "the renewed target is seen"
+    );
+    assert!(std::fs::symlink_metadata(&link)
+        .expect("link")
+        .file_type()
+        .is_symlink());
+}
+
+#[test]
+fn refresh_keeps_the_old_delegation_when_it_is_a_symlink_and_the_flag_is_on() {
+    let ttl = 91 * 86_400;
+    let renewable = RenewableDir::new(T0, ttl);
+    let dir = renewable.device_only.path();
+    let policy = KeyStoragePolicy {
+        refuse_symlinks: true,
+        ..Default::default()
+    };
+    let sink = LogSink::new();
+    let state = load_with(dir, &policy, &sink).expect("load");
+    assert_eq!(state.status().not_after, T0 + ttl);
+    let link = dir.join(identity_keyfile::DELEGATION_FILE);
+    let elsewhere = private_dir();
+    let real = elsewhere.path().join("delegation.json");
+    std::fs::rename(&link, &real).expect("move away");
+    std::os::unix::fs::symlink(&real, &link).expect("link");
+    assert_eq!(
+        state.status().not_after,
+        T0 + ttl,
+        "the old delegation is kept"
+    );
+    let lines: Vec<_> = sink
+        .lines()
+        .into_iter()
+        .filter(|l| l.contains("could not be read or parsed"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{:?}", sink.lines());
+}
+
+#[test]
+fn a_fifo_delegation_does_not_hang_refresh() {
+    let renewable = RenewableDir::new(T0, 86_400);
+    let dir = renewable.device_only.path();
+    let sink = LogSink::new();
+    let state = load_with(dir, &KeyStoragePolicy::default(), &sink).expect("load");
+    let link = dir.join(identity_keyfile::DELEGATION_FILE);
+    std::fs::remove_file(&link).expect("remove");
+    let c = std::ffi::CString::new(link.to_str().expect("utf8")).expect("cstring");
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let _ = state.status();
+    assert!(sink.contains("could not be read or parsed"));
+}
+
+#[test]
+fn the_root_key_is_refused_under_any_policy() {
+    let dir = device_only_dir(T0, 86_400);
+    let device = device_of(dir.path());
+    for _policy in [KeyStoragePolicy::default(), KeyStoragePolicy::all()] {
+        assert!(matches!(
+            DeviceState::refuse_root_key(&device, &device),
+            Err(SignerError::RootKey)
+        ));
     }
 }

@@ -18,6 +18,7 @@ fn device(dir: &Path, refuse: &[String]) -> Result<DeviceState, SignerError> {
         dir,
         &config.expected_principal,
         refuse,
+        &identity_keyfile::KeyStoragePolicy::default(),
         clock,
         LogSink::new().sink(),
     )
@@ -65,6 +66,7 @@ fn start_up_refusals_and_no_secrets_in_any_text() {
             dir.path(),
             &config.expected_principal,
             &[],
+            &identity_keyfile::KeyStoragePolicy::default(),
             clock,
             LogSink::new().sink(),
         )
@@ -107,6 +109,7 @@ fn start_up_refusals_and_no_secrets_in_any_text() {
         dir.path(),
         "p256:other",
         &[principal_string(dir.path())],
+        &identity_keyfile::KeyStoragePolicy::default(),
         clock,
         sink.sink(),
     );
@@ -173,14 +176,29 @@ fn build_genesis_device_dir() -> RootedDir {
 }
 
 #[test]
-fn server_new_as_root_is_refused_before_any_key_is_read() {
+fn server_new_as_root_starts_by_default() {
+    let dir = DeviceOnlyDir::new(T0, 3600);
+    let socket = dir.path().join("s.sock");
+    let text = format!(
+        "{}server_id = {:?}\n",
+        config_text(dir.path(), &socket),
+        SERVER
+    );
+    let config = identity_request_signer::Config::parse(&text).expect("parse config");
+    let clock: Arc<dyn Clock> = TestClock::new(T0);
+    let result = identity_request_signer::Server::new_as(0, config, clock, LogSink::new().sink());
+    assert!(result.is_ok(), "got {:?}", result.err());
+}
+
+#[test]
+fn server_new_as_root_is_refused_with_refuse_running_as_root_before_any_key_is_read() {
     // A config for a directory with no usable keys: if keys were read first,
     // the error would be Keys, not RunningAsRoot.
     let missing = tempfile::TempDir::new().expect("temp dir");
     let socket = missing.path().join("s.sock");
     // Hand-built: config_text would read the (absent) keys for the principal.
     let text = format!(
-        "identity_dir = {:?}\nexpected_principal = \"p256:absent\"\nsocket = {:?}\nserver_id = {:?}\n",
+        "identity_dir = {:?}\nexpected_principal = \"p256:absent\"\nsocket = {:?}\nserver_id = {:?}\n\n[storage_policy]\nrefuse_running_as_root = true\n",
         missing.path().join("absent"),
         socket,
         SERVER

@@ -15,6 +15,7 @@ fn make_signing(clock: Arc<dyn Clock>) -> (std::path::PathBuf, Signing) {
         dir.path(),
         &config.expected_principal,
         &[],
+        &identity_keyfile::KeyStoragePolicy::default(),
         clock,
         LogSink::new().sink(),
     )

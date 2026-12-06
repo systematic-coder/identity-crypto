@@ -1,6 +1,8 @@
 //! Device key state: load, principal checks, delegation freshness.
 
 use crate::error::SignerError;
+use identity_keyfile::private_fs::{read_regular_file, MAX_PUBLIC_FILE_BYTES};
+use identity_keyfile::{IdentityLayout, KeyStoragePolicy};
 use identity_request_auth::{Clock, DeviceCredentials, RequestSigner};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -28,6 +30,7 @@ struct DeviceStateInner {
     principal: String,
     device_signing: identity_crypto::PublicKey,
     dir: PathBuf,
+    storage_policy: KeyStoragePolicy,
     clock: Arc<dyn Clock>,
     log: Arc<dyn Fn(&str) + Send + Sync>,
     delegation: RwLock<DelegationState>,
@@ -44,11 +47,15 @@ struct DelegationState {
     fingerprint: Option<u64>,
 }
 
-/// A change fingerprint of the delegation file: a hash of its bytes. `None`
-/// when the file cannot be read.
-fn file_fingerprint(dir: &Path) -> Option<u64> {
-    let bytes = std::fs::read(dir.join(identity_keyfile::DELEGATION_FILE)).ok()?;
-    Some(hash_bytes(&bytes))
+/// The delegation file's bytes: one capped read under the storage policy.
+/// `None` when the file cannot be read.
+fn delegation_bytes(dir: &Path, policy: &KeyStoragePolicy) -> Option<Vec<u8>> {
+    read_regular_file(
+        &dir.join(identity_keyfile::DELEGATION_FILE),
+        MAX_PUBLIC_FILE_BYTES,
+        policy,
+    )
+    .ok()
 }
 
 fn hash_bytes(bytes: &[u8]) -> u64 {
@@ -72,11 +79,15 @@ impl DeviceState {
         dir: &Path,
         expected_principal: &str,
         refuse_principals: &[String],
+        storage_policy: &KeyStoragePolicy,
         clock: Arc<dyn Clock>,
         log: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Result<DeviceState, SignerError> {
         // Device-only keys: the root and rotation files are never opened.
-        let keys = identity_keyfile::DeviceKeys::load(dir).map_err(|_| {
+        let keys = identity_keyfile::DeviceKeys::load_at(
+            &IdentityLayout::single(dir).with_storage_policy(*storage_policy),
+        )
+        .map_err(|_| {
             // Fixed message only: the underlying error could echo paths.
             SignerError::Keys("the device keys could not be loaded".to_string())
         })?;
@@ -92,13 +103,14 @@ impl DeviceState {
         }
         let credentials = DeviceCredentials::new(keys.device, genesis);
         let signer = RequestSigner::new(credentials, clock.clone());
-        let fingerprint = file_fingerprint(dir);
+        let fingerprint = delegation_bytes(dir, storage_policy).map(|bytes| hash_bytes(&bytes));
         Ok(DeviceState {
             inner: DeviceStateInner {
                 signer,
                 principal,
                 device_signing,
                 dir: dir.to_path_buf(),
+                storage_policy: *storage_policy,
                 clock,
                 log,
                 delegation: RwLock::new(DelegationState {
@@ -131,10 +143,11 @@ impl DeviceState {
     /// failure, or a delegation naming a different device, the old state is
     /// kept and one coded line is logged. The signer never renews.
     pub fn refresh(&self) {
-        let Some(fingerprint) = file_fingerprint(&self.inner.dir) else {
+        let Some(bytes) = delegation_bytes(&self.inner.dir, &self.inner.storage_policy) else {
             delegation_unreadable(self.inner.log.as_ref());
             return;
         };
+        let fingerprint = hash_bytes(&bytes);
         if Some(fingerprint)
             == self
                 .inner
@@ -145,7 +158,8 @@ impl DeviceState {
         {
             return;
         }
-        let delegation = match identity_keyfile::read_delegation(&self.inner.dir) {
+        let delegation = match serde_json::from_slice::<identity_crypto::pb::KeyDelegation>(&bytes)
+        {
             Ok(delegation) => delegation,
             Err(_) => {
                 delegation_unreadable(self.inner.log.as_ref());
