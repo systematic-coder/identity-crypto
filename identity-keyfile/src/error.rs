@@ -38,6 +38,8 @@ pub enum KeyfileError {
     WrongOwner(PathBuf),
     #[error("{0} is not a regular file")]
     NotAFile(PathBuf),
+    #[error("{0} is not a directory")]
+    NotADir(PathBuf),
     #[error("{path} is larger than {cap} bytes")]
     TooLarge { path: PathBuf, cap: usize },
     #[error("mode {0:o} is not a private file mode")]
