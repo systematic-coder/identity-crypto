@@ -186,7 +186,9 @@ channels:
   is enough and the root is never read. It connects, resolves the server id from
   `AudienceSource::Fixed(id)` or `AudienceSource::Discover(f)` (discovery runs on
   the unsigned channel), and wraps the channel in `layer(Arc<RequestSigner>,
-  server_id)`.
+  server_id)`. `DeviceKeys::load` runs under the default (all off) key storage
+  policy; a caller that wants one calls `DeviceKeys::load_at(&layout)` and then
+  `SignedChannel::from_device_keys`.
 * `ChannelError` (`identity.request_auth.channel`): `Identity` (`INTERNAL`),
   `Connect` (`UNAVAILABLE`), `Audience` (`UNAVAILABLE`).
 

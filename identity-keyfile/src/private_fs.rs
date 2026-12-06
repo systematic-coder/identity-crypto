@@ -336,7 +336,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let me = effective_uid();
-        let own = KeyStoragePolicy { refuse_other_owner: true, ..Default::default() };
+        let own = KeyStoragePolicy {
+            refuse_other_owner: true,
+            ..Default::default()
+        };
         check_private_dir_with_uid(dir.path(), &own, me).unwrap();
         check_private_dir_with_uid(dir.path(), &KeyStoragePolicy::default(), me + 1).unwrap();
         let err = check_private_dir_with_uid(dir.path(), &own, me + 1).unwrap_err();

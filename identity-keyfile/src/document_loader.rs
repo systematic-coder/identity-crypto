@@ -16,8 +16,8 @@
 //! high-water mark and is documented in this module and the README.
 
 use crate::error::KeyfileError;
-use crate::storage_policy::KeyStoragePolicy;
 use crate::private_fs::{read_private_file, read_regular_file, write_private_atomic};
+use crate::storage_policy::KeyStoragePolicy;
 use identity_crypto::{
     check_document_time, pb, verify_signed_document, AuthorityChain, VerifiedDocument,
 };
@@ -210,8 +210,12 @@ impl<T: Send + Sync + 'static> DocumentLoader<T> {
         let state = self.read_state()?;
         let highest = max_accepted(inner.highest, state.as_ref().map(|s| s.accepted));
 
-        let bytes = read_regular_file(&self.config.document_path, MAX_DOCUMENT_BYTES, &self.storage_policy)
-            .map_err(DocumentError::Read)?;
+        let bytes = read_regular_file(
+            &self.config.document_path,
+            MAX_DOCUMENT_BYTES,
+            &self.storage_policy,
+        )
+        .map_err(DocumentError::Read)?;
         let signed = pb::SignedDocument::decode(bytes.as_slice())
             .map_err(|e| DocumentError::Malformed(e.to_string()))?;
         let verified =

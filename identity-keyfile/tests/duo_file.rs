@@ -130,7 +130,10 @@ fn a_dangling_symlink_is_missing() {
     let link = dir.path().join("link");
     symlink(dir.path().join("nowhere"), &link).unwrap();
     let err = read_duo_file(&link).unwrap_err();
-    assert!(matches!(&err, KeyfileError::Missing(q) if q == &link), "{err:?}");
+    assert!(
+        matches!(&err, KeyfileError::Missing(q) if q == &link),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -182,7 +185,12 @@ fn reads_through_a_symlink_by_default() {
     let dir = tempdir();
     let duo = generate();
     for mode in [0o600, 0o644] {
-        let target = put(dir.path(), &format!("real{mode:o}.json"), key_text(&duo).as_bytes(), mode);
+        let target = put(
+            dir.path(),
+            &format!("real{mode:o}.json"),
+            key_text(&duo).as_bytes(),
+            mode,
+        );
         let link = dir.path().join(format!("link{mode:o}.json"));
         symlink(&target, &link).unwrap();
         assert_accepted(&duo, &read_duo_file(&link).unwrap());

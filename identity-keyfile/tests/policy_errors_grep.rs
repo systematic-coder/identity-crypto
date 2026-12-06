@@ -7,7 +7,12 @@ use std::path::Path;
 /// Source files allowed to name the policy errors: the definition, the
 /// primitives that map a refusal, the enrolment check, and the loader's reason
 /// table (which only matches on them).
-const ALLOWED: [&str; 4] = ["error.rs", "private_fs.rs", "machine.rs", "document_loader.rs"];
+const ALLOWED: [&str; 4] = [
+    "error.rs",
+    "private_fs.rs",
+    "machine.rs",
+    "document_loader.rs",
+];
 
 fn non_test_part(text: &str) -> &str {
     text.split("#[cfg(test)]").next().unwrap()

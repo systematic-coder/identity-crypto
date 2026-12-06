@@ -14,7 +14,7 @@ rust-version = "1.89"
 
 [workspace.dependencies]
 identity-crypto = { path = ".", version = "0.12.0" }
-identity-keyfile = { path = "identity-keyfile", version = "0.12.0" }
+identity-keyfile = { path = "identity-keyfile", version = "0.13.0" }
 coded-error = { git = "https://github.com/systematic-coder/coded-error.git", rev = "390ba468540b62e1e90a3dce76dfa0dbcf44fee4", default-features = false }
 
 [features]

@@ -16,13 +16,22 @@ fn off() -> KeyStoragePolicy {
     KeyStoragePolicy::default()
 }
 fn syms() -> KeyStoragePolicy {
-    KeyStoragePolicy { refuse_symlinks: true, ..off() }
+    KeyStoragePolicy {
+        refuse_symlinks: true,
+        ..off()
+    }
 }
 fn modes() -> KeyStoragePolicy {
-    KeyStoragePolicy { refuse_group_or_other_access: true, ..off() }
+    KeyStoragePolicy {
+        refuse_group_or_other_access: true,
+        ..off()
+    }
 }
 fn owner() -> KeyStoragePolicy {
-    KeyStoragePolicy { refuse_other_owner: true, ..off() }
+    KeyStoragePolicy {
+        refuse_other_owner: true,
+        ..off()
+    }
 }
 fn running_as_root() -> bool {
     (unsafe { libc::geteuid() }) == 0
@@ -428,7 +437,10 @@ fn a_write_over_a_symlinked_file_is_refused_under_any_policy() {
             Err(KeyfileError::NotAFile(_))
         ));
         assert_eq!(fs::read(&real).unwrap(), b"original");
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(fs::read_link(&link).unwrap(), real);
         assert!(tmp_entries(d.path()).is_empty());
     }

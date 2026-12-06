@@ -11,35 +11,70 @@ All file I/O for the identity workspace lives here; `identity-crypto` stays
 I/O-free. The crate is Unix-only: key files are written mode `0600`, and other
 targets fail to compile.
 
-## Private files and the modes that are checked
+## Key storage policy
 
-`private_fs` is public:
+The library has no opinion about OS users and key storage. Every check of an
+existing directory or file because of its owner, mode or symlink is a flag in
+`KeyStoragePolicy`, and every flag is off by default (`KeyStoragePolicy::default()`):
 
-- `create_private_dir(path)` makes missing ancestors and the directory at
+- `refuse_symlinks`: a key dir, key/public/state file, config or socket dir
+  reached through a symlink.
+- `refuse_group_or_other_access`: `mode & 0o077 != 0` on an existing dir or file.
+- `refuse_other_owner`: the owner is not the effective user.
+- `refuse_running_as_root`: read by `identity-request-signer` only.
+
+`KeyStoragePolicy::all()` turns every flag on (the 0.12 behaviour). The one
+decision function is `KeyStoragePolicy::refusal(&EntryFacts, euid)`.
+
+The policy rides on the value that names a place: `IdentityLayout::with_storage_policy`,
+`MachineDir::with_storage_policy` and `DocumentLoader::storage_policy`. Functions
+that take a bare path (`IdentityKeys::load(dir)`, `DeviceKeys::load(dir)`,
+`read_duo`, `read_delegation`, `enrolment_for`, ...) run under the default
+policy, exactly as they already mean `_at(&IdentityLayout::single(dir))`.
+`DeviceKeys::load_at(&layout)` loads only the device side under a layout's policy;
+`SignedChannel::from_identity_dir` (identity-request-auth) uses `DeviceKeys::load`,
+so a caller that wants a policy calls `DeviceKeys::load_at` and then
+`SignedChannel::from_device_keys`.
+
+Refused under every policy: files over the size caps, a non-regular file where a
+file belongs (`NotAFile`), a non-directory where a directory belongs
+(`NotADir`), creating a lock file through a symlink, writing over a symlink
+(a write renames a new file into place and would replace the link, taking the key
+out of the place its owner chose: `NotAFile`, checked before anything is written),
+creating a new identity through a symlinked directory (`InvalidLayout`), and,
+in the signer, signing with the principal's root key. Created files and
+directories stay private: 0700 directories, 0600 files and lock files.
+
+`private_fs` is public. Each check takes the policy as its last argument:
+
+- `create_private_dir(path, &policy)` makes missing ancestors and the directory at
   mode `0700`, then checks it.
-- `check_private_dir(path)` requires an existing directory that is not a
-  symlink, has no group or other bits (`mode & 0o077 == 0`) and is owned by the
-  effective user (`InsecureDir`, `WrongOwner`). It writes nothing.
+- `check_private_dir(path, &policy)` requires an existing directory
+  (`NotADir` otherwise). Under the policy it also refuses a symlink or loose mode
+  (`InsecureDir`) and another owner (`WrongOwner`). It writes nothing.
 - `write_private_atomic(path, bytes, mode)` writes through a unique temp file
   and renames it into place. `mode` must be `0600` or `0400` (`InvalidMode`
-  otherwise).
-- `read_private_file(path, cap)` returns `Zeroizing<Vec<u8>>`. It refuses a
-  symlink, a non-regular file (`NotAFile`, including FIFOs, which it never
-  blocks on), any group or other bit (`InsecureFile`), another user's file
-  (`WrongOwner`), and anything over `cap` (`TooLarge`).
-- `read_regular_file(path, cap)` reads public data inside an already-checked
-  directory: no mode or owner check, but still no symlink, no non-regular file
-  and the same size cap.
+  otherwise). It refuses to replace a symlink (`NotAFile`).
+- `read_private_file(path, cap, &policy)` returns `Zeroizing<Vec<u8>>`. It refuses
+  a non-regular file (`NotAFile`, including FIFOs, which it never blocks on) and
+  anything over `cap` (`TooLarge`). Under the policy it also refuses a symlink or
+  group/other bit (`InsecureFile`) and another user's file (`WrongOwner`).
+- `read_regular_file(path, cap, &policy)` reads public data: no mode or owner
+  check; a symlink is refused only with `refuse_symlinks`.
+- `open_private_lock_file(path, &policy)` and `check_private_file_handle(file,
+  path, &policy)`: the lock file is created 0600 and never through a symlink.
 
 Which files get which check:
 
 - Key files (`root.jwk.json`, `device.jwk.json`) are read with
-  `read_private_file`. A `0644` key file gives `InsecureFile`.
+  `read_private_file`: under `refuse_group_or_other_access` a `0644` key file
+  gives `InsecureFile`.
 - Public files (`delegation.json`, `rotations.json`, `retired_devices.json`,
-  `agent_id`) load at any mode inside a checked directory.
+  `agent_id`) are read with `read_regular_file`.
+- A dangling symlink where an optional file goes is an error (`Missing`), never
+  an empty history.
 - Policy and other documents are not mode-checked (see DocumentLoader below).
-- The directory itself must pass `check_private_dir`: a loose or symlinked
-  identity dir is refused.
+- The directory itself is checked with `check_private_dir` under the layout's policy.
 
 Size caps: `MAX_KEY_FILE_BYTES` (16 KiB) and `MAX_PUBLIC_FILE_BYTES` (1 MiB)
 in `private_fs`; `MAX_DOCUMENT_BYTES` (1 MiB) for documents.
@@ -101,8 +136,9 @@ characters of `[a-z0-9._:/-]`, and contain no `..` (`InvalidEnrolmentKey`).
   fails the checks below. It writes nothing inside `entry.dir`.
 - `remove(machine, key)` returns whether the key was present.
 - `checked(key)` reads one entry and checks it against the directory:
-  the directory exists, is private (`DirInsecure`, symlink included) and is
-  owned by the effective user (`DirOwner`); its `agent_id` is the entry's
+  the directory exists (`DirMissing`, also when the path is not a directory);
+  under the machine directory's policy it is private (`DirInsecure`, symlink
+  included) and owned by the effective user (`DirOwner`); its `agent_id` is the entry's
   principal (`PrincipalId`); and its delegation's device thumbprint is the
   entry's `device_key_id` (`DeviceKeyId`). Failures are
   `EnrolmentMismatch { key, check }`.
@@ -162,8 +198,9 @@ keeps the highest version it has ever accepted, and serves the decoded value.
 State cases:
 
 - **Missing:** first boot. There is no high-water mark yet.
-- **Corrupt, wrong version, wrong document type, bad hex id, loose mode, wrong
-  owner, not a regular file, or too large:** `StateCorrupt`. Every reload is
+- **Corrupt, wrong version, wrong document type, bad hex id, not a regular
+  file, or too large** (and, only when the loader's `storage_policy` says so,
+  loose mode, wrong owner or a symlink):** `StateCorrupt`. Every reload is
   refused until the file is fixed, and nothing is in force.
 - **Unwritable:** the document is installed, and the result is
   `StateWrite::Failed(error)`. The in-memory high-water mark is kept, so the
@@ -239,9 +276,9 @@ starting together must never produce a second root:
 
 ## Refusals
 
-- `InsecureDir`: the directory has any group or other permission bit set
-  (`mode & 0o077 != 0`), or it is a symlink or not a directory.
-- `WrongOwner`: the directory or a private file is owned by another user.
+- `InsecureDir`: only when the policy says so: the directory has a group or other
+  permission bit set, or it is a symlink. `NotADir`: it is not a directory.
+- `WrongOwner`: only with `refuse_other_owner`: owned by another user.
 - `InsecureFile` and `NotAFile`, `TooLarge`: see Private files above.
 - `AlreadyInitialised`: `init` found any agent file, including a partial one.
 - `Missing`: `load` could not find a mandatory file (`root.jwk.json`,

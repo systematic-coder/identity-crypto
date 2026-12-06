@@ -28,11 +28,17 @@ fn policy_layout(dir: &Path, policy: KeyStoragePolicy) -> IdentityLayout {
 }
 
 fn loose() -> KeyStoragePolicy {
-    KeyStoragePolicy { refuse_group_or_other_access: true, ..Default::default() }
+    KeyStoragePolicy {
+        refuse_group_or_other_access: true,
+        ..Default::default()
+    }
 }
 
 fn no_links() -> KeyStoragePolicy {
-    KeyStoragePolicy { refuse_symlinks: true, ..Default::default() }
+    KeyStoragePolicy {
+        refuse_symlinks: true,
+        ..Default::default()
+    }
 }
 
 fn insecure_file(result: Result<IdentityKeys, KeyfileError>, expected: &Path) {
@@ -139,7 +145,13 @@ fn a_symlinked_identity_dir_loads_by_default() {
 
 #[test]
 fn a_write_over_a_symlinked_key_file_is_refused_under_any_policy() {
-    for policy in [KeyStoragePolicy::default(), KeyStoragePolicy { refuse_symlinks: false, ..KeyStoragePolicy::all() }] {
+    for policy in [
+        KeyStoragePolicy::default(),
+        KeyStoragePolicy {
+            refuse_symlinks: false,
+            ..KeyStoragePolicy::all()
+        },
+    ] {
         let (parent, dir) = made();
         let file = dir.join(DEVICE_FILE);
         let real = parent.path().join("elsewhere.jwk.json");
@@ -150,14 +162,23 @@ fn a_write_over_a_symlinked_key_file_is_refused_under_any_policy() {
         let keys = IdentityKeys::load_at(&layout).unwrap();
 
         let refused = |r: Result<(), KeyfileError>, what: &str| {
-            assert!(matches!(r, Err(KeyfileError::NotAFile(ref p)) if p == &file), "{what}: {r:?}");
+            assert!(
+                matches!(r, Err(KeyfileError::NotAFile(ref p)) if p == &file),
+                "{what}: {r:?}"
+            );
         };
-        refused(IdentityKeys::rotate_device_at(&layout, NOW + 1, TTL).map(|_| ()), "rotate_device");
+        refused(
+            IdentityKeys::rotate_device_at(&layout, NOW + 1, TTL).map(|_| ()),
+            "rotate_device",
+        );
         refused(keys.save_at(&layout), "save");
         // renew without a new device only re-signs the delegation: allowed.
         IdentityKeys::renew_at(&layout, NOW + 2, TTL, false).unwrap();
 
-        assert!(fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&file)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(fs::read_link(&file).unwrap(), real);
         assert_eq!(fs::read(&real).unwrap(), target_before);
         let leftovers: Vec<_> = fs::read_dir(&dir)

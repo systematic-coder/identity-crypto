@@ -122,13 +122,15 @@ pub(crate) fn read_duo_in(
 
 /// Reads one private key-set file at an arbitrary path.
 pub fn read_duo_file(path: &Path) -> Result<KeyDuo, KeyfileError> {
-    let bytes = match private_fs::read_private_file(path, MAX_KEY_FILE_BYTES, &KeyStoragePolicy::default()) {
-        Ok(bytes) => bytes,
-        Err(KeyfileError::NotAFile(_) | KeyfileError::TooLarge { .. }) => {
-            return Err(KeyfileError::NotAKeySet(path.to_path_buf()))
-        }
-        Err(error) => return Err(error),
-    };
+    let bytes =
+        match private_fs::read_private_file(path, MAX_KEY_FILE_BYTES, &KeyStoragePolicy::default())
+        {
+            Ok(bytes) => bytes,
+            Err(KeyfileError::NotAFile(_) | KeyfileError::TooLarge { .. }) => {
+                return Err(KeyfileError::NotAKeySet(path.to_path_buf()))
+            }
+            Err(error) => return Err(error),
+        };
     let text =
         std::str::from_utf8(&bytes).map_err(|_| KeyfileError::NotAKeySet(path.to_path_buf()))?;
     KeyDuoSerializer::import_key_duo_jwk(text)
@@ -261,10 +263,7 @@ fn open_lock_file(dir: &Path, policy: &KeyStoragePolicy) -> Result<File, Keyfile
 
 /// The exclusive advisory lock for a mutation. It is held until the returned
 /// `File` is dropped, so the caller keeps it alive for the whole operation.
-pub(crate) fn lock_exclusive(
-    dir: &Path,
-    policy: &KeyStoragePolicy,
-) -> Result<File, KeyfileError> {
+pub(crate) fn lock_exclusive(dir: &Path, policy: &KeyStoragePolicy) -> Result<File, KeyfileError> {
     let lock_path = path(dir, LOCK_FILE);
     let file = open_lock_file(dir, policy)?;
     file.lock().map_err(|e| io(&lock_path, e))?;

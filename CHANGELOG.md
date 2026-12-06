@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- identity-keyfile 0.13.0, identity-request-signer 0.2.0 (identity-crypto, identity-request-auth unchanged): the libraries no longer have opinions about OS users and key storage. By default they accept a key directory or file owned by another user, with group or other access (0755, 0644), or reached through a symlink, and the signer starts as root. Each of these checks is now a flag in `KeyStoragePolicy`, all off by default. To keep the 0.12 behaviour, pass `KeyStoragePolicy::all()`.
+
+  Still refused under every policy: files over the size caps, a non-regular file where a file belongs, a non-directory where a directory belongs, creating a lock file through a symlink, writing over a symlinked key or public file (a write would replace the link; `NotAFile`), creating a new identity through a symlinked directory, and signing with the principal's root key. Files and directories the libraries create are still created private (0700 / 0600, the signer socket 0600).
+
+  - `private_fs`: `check_private_dir`, `create_private_dir`, `read_private_file`, `check_private_file_handle`, `open_private_lock_file` and `read_regular_file` take `&KeyStoragePolicy` as their last argument. Pass `&KeyStoragePolicy::default()` for the new behaviour.
+  - `IdentityLayout::with_storage_policy`, `MachineDir::with_storage_policy` and `DocumentLoader::storage_policy` set a policy; functions that take a bare path use the default. New `DeviceKeys::load_at(layout)`. `KeyStoragePolicy::refusal`, `EntryFacts` and `Refusal` are public (the signer uses the same decision).
+  - New error `NotADir`. A symlinked or non-regular lock file is now `NotAFile` (was `InsecureFile`); an enrolment path that is not a directory is `DirMissing` (was `DirInsecure`); `create_or_load` refuses to create a new identity through a symlinked directory with `InvalidLayout`.
+  - `KeysHome::devices` lists symlinked device directories (a dangling one is skipped).
+  - Signer: optional `[storage_policy]` table in the config (`refuse_symlinks`, `refuse_group_or_other_access`, `refuse_other_owner`, `refuse_running_as_root`); absent means all off. `read_private_toml`, `prepare_socket_dir` and `DeviceState::load` take the policy. The config is opened non-blocking and must be a regular file.
+  - Consumers: add `&KeyStoragePolicy::default()` at each `private_fs` call, and delete or flip tests that expected a loose, foreign or symlinked path to be refused.
+
 - identity-request-auth: `SignedClient::from_device_keys` is implemented (it now builds the signed channel itself, sharing one code path with `from_identity_dir`), and both reject an empty server id (`ChannelError::EmptyServerId`) — a `Fixed` empty id before connecting, an empty discovery result after discovery.
 
 - identity-crypto 0.12.0, identity-keyfile 0.12.0, identity-request-auth 0.2.0 (unchanged API): device keys now last 90 days in general (decision of 2026-11-20). `DEFAULT_DELEGATION_SECONDS` is 90 days (7 776 000 s, was 30 days), `MAX_DELEGATION_SECONDS` is 91 days (7 862 400 s, was 31 days) and `DEFAULT_RENEW_MARGIN_SECONDS` is 21 days (1 814 400 s, was 7 days; the same 7/30 of the lifetime). **Every verifier must be on this version before anyone issues a delegation longer than 31 days:** older verifiers refuse such delegations (`device.not_after_unix_seconds` must be within 31 days after issued_at). Re-pin all consumers first, then raise TTLs.

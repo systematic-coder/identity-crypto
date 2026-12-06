@@ -454,8 +454,8 @@ mod tests {
         let entry = entry_in(dir.path());
         let other = effective_uid().wrapping_add(1);
         // Past the directory check the entry fails on the missing agent_id.
-        let err = check_entry_with_uid("k", &entry, &KeyStoragePolicy::default(), other)
-            .unwrap_err();
+        let err =
+            check_entry_with_uid("k", &entry, &KeyStoragePolicy::default(), other).unwrap_err();
         assert!(matches!(err, KeyfileError::Missing(_)), "{err:?}");
     }
 

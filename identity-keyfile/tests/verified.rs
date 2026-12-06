@@ -751,10 +751,20 @@ fn create_or_load_creates_in_a_missing_dir_under_a_0755_parent_by_default() {
 #[test]
 fn create_or_load_refuses_a_loose_directory_with_the_flag() {
     let (_parent, dir) = loose_identity();
-    let before: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert!(insecure(IdentityKeys::create_or_load_at(&loose_layout(&dir), NOW, TTL)));
+    let before: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(insecure(IdentityKeys::create_or_load_at(
+        &loose_layout(&dir),
+        NOW,
+        TTL
+    )));
     assert_eq!(mode(&dir), 0o755, "the mode is not repaired");
-    let after: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let after: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     assert_eq!(before.len(), after.len());
 }
 
@@ -792,7 +802,13 @@ fn a_symlinked_directory_is_refused_with_the_flag() {
 
 #[test]
 fn create_or_load_refuses_to_create_through_an_empty_symlinked_dir() {
-    for policy in [KeyStoragePolicy::default(), KeyStoragePolicy { refuse_symlinks: true, ..Default::default() }] {
+    for policy in [
+        KeyStoragePolicy::default(),
+        KeyStoragePolicy {
+            refuse_symlinks: true,
+            ..Default::default()
+        },
+    ] {
         let parent = parent();
         let target = parent.path().join("target");
         fs::create_dir(&target).unwrap();
@@ -807,12 +823,26 @@ fn create_or_load_refuses_to_create_through_an_empty_symlinked_dir() {
         if policy.refuse_symlinks {
             assert!(insecure(result));
         } else {
-            assert!(matches!(result, Err(KeyfileError::InvalidLayout(_))), "{:?}", result.err());
+            assert!(
+                matches!(result, Err(KeyfileError::InvalidLayout(_))),
+                "{:?}",
+                result.err()
+            );
         }
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(fs::read_link(&link).unwrap(), target);
-        let names: Vec<_> = fs::read_dir(&target).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, vec![std::ffi::OsString::from(LOCK_FILE)], ".lock in the target survives");
+        let names: Vec<_> = fs::read_dir(&target)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            names,
+            vec![std::ffi::OsString::from(LOCK_FILE)],
+            ".lock in the target survives"
+        );
         assert!(temp_siblings(&link).is_empty());
     }
 }

@@ -525,7 +525,10 @@ fn loader_state_symlink_is_followed_by_default() {
     let l = env.loader();
     assert!(matches!(l.reload(NOW), Reload::Loaded { .. }));
     // The state write never replaces the link: it reports a failure instead.
-    assert!(fs::symlink_metadata(env.state_path()).unwrap().file_type().is_symlink());
+    assert!(fs::symlink_metadata(env.state_path())
+        .unwrap()
+        .file_type()
+        .is_symlink());
     assert_eq!(fs::read(&target).unwrap(), text.as_bytes());
 }
 

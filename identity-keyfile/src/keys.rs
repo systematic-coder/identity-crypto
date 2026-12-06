@@ -1,10 +1,10 @@
 use crate::error::KeyfileError;
 use crate::error::VerifyCheck;
 use crate::files::{
-    self, read_delegation, read_delegation_in, read_duo, read_duo_in,
-    read_history_in, read_principal_id, read_principal_id_in, read_rotations, read_rotations_in,
-    write_delegation, write_duo, write_history, write_principal_id, write_rotations, AGENT_ID_FILE,
-    DELEGATION_FILE, DEVICE_FILE, HISTORY_FILE, ROOT_FILE, ROTATIONS_FILE,
+    self, read_delegation, read_delegation_in, read_duo, read_duo_in, read_history_in,
+    read_principal_id, read_principal_id_in, read_rotations, read_rotations_in, write_delegation,
+    write_duo, write_history, write_principal_id, write_rotations, AGENT_ID_FILE, DELEGATION_FILE,
+    DEVICE_FILE, HISTORY_FILE, ROOT_FILE, ROTATIONS_FILE,
 };
 use crate::generate;
 use crate::layout::IdentityLayout;

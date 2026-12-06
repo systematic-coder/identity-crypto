@@ -91,16 +91,28 @@ mod tests {
 
     #[test]
     fn default_refuses_nothing() {
-        let facts = EntryFacts { is_symlink: true, mode: 0o777, uid: 8 };
+        let facts = EntryFacts {
+            is_symlink: true,
+            mode: 0o777,
+            uid: 8,
+        };
         assert_eq!(KeyStoragePolicy::default().refusal(&facts, 7), None);
     }
 
     #[test]
     fn each_flag_refuses_only_its_own_fact() {
-        let link = EntryFacts { is_symlink: true, mode: 0o700, uid: 7 };
+        let link = EntryFacts {
+            is_symlink: true,
+            mode: 0o700,
+            uid: 7,
+        };
         let sym = flag(|p| p.refuse_symlinks = true);
         assert_eq!(sym.refusal(&link, 7), Some(Refusal::Symlink));
-        let plain = |mode, uid| EntryFacts { is_symlink: false, mode, uid };
+        let plain = |mode, uid| EntryFacts {
+            is_symlink: false,
+            mode,
+            uid,
+        };
         assert_eq!(sym.refusal(&plain(0o755, 8), 7), None);
 
         let loose = flag(|p| p.refuse_group_or_other_access = true);
