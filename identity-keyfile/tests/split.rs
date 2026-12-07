@@ -404,11 +404,7 @@ fn a_symlinked_device_file_stops_a_split_create_before_any_root_is_written() {
 
     let result = IdentityKeys::create_or_load_at(&s.layout, NOW, TTL);
 
-    assert!(
-        matches!(result, Err(KeyfileError::NotAFile(_))),
-        "{:?}",
-        result.as_ref().err()
-    );
+    assert!(matches!(result, Err(KeyfileError::NotAFile(_))), "{:?}", result.as_ref().err());
     assert!(!s.root.join(ROOT_FILE).exists(), "a root key was written");
     assert!(!s.layout.has_root());
 }
