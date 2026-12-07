@@ -434,7 +434,7 @@ fn serve_connection(
     read_timeout_secs: u64,
     core: &Core,
 ) {
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{BufReader, Write};
     let deadline = std::time::Instant::now() + Duration::from_secs(read_timeout_secs);
     let remaining = || {
         deadline
@@ -444,46 +444,18 @@ fn serve_connection(
     if stream.set_read_timeout(Some(remaining())).is_err() {
         return;
     }
-    let mut line = Vec::new();
     let reader = BufReader::new(match stream.try_clone() {
         Ok(clone) => clone,
         Err(_) => return,
     });
-    let mut capped = reader.take((max_line_bytes + 1) as u64);
-    let mut timed_out = false;
-    loop {
-        if let Err(err) = stream.set_read_timeout(Some(remaining())) {
-            let _ = err;
-            return;
-        }
-        match capped.fill_buf() {
-            Ok([]) => break,
-            Ok(available) => {
-                if let Some(newline) = available.iter().position(|b| *b == b'\n') {
-                    line.extend_from_slice(&available[..=newline]);
-                    capped.consume(newline + 1);
-                    break;
-                }
-                line.extend_from_slice(available);
-                let len = available.len();
-                capped.consume(len);
-            }
-            Err(ref e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                timed_out = true;
-                break;
-            }
-            Err(_) => return,
-        }
-    }
-    let outcome = if timed_out {
-        Err(SignerError::ReadTimeout)
-    } else if line.len() > max_line_bytes {
-        Err(SignerError::LineTooLong)
-    } else {
-        Ok(core.handle_line(&line))
+    let outcome = crate::line::read_request_line(reader, max_line_bytes, || {
+        stream.set_read_timeout(Some(remaining()))
+    });
+    let outcome = match outcome {
+        // An I/O error other than a timed-out read: no reply, close, as today.
+        Err(_) => return,
+        Ok(Err(err)) => Err(err),
+        Ok(Ok(line)) => Ok(core.handle_line(&line)),
     };
     let reply = match outcome {
         Ok(reply) => reply,

@@ -29,8 +29,7 @@ struct FileFacts {
 /// policy is applied here.
 fn read_toml_file(path: &Path) -> Result<(toml::Table, FileFacts), SignerError> {
     use std::io::Read;
-    let link_meta =
-        std::fs::symlink_metadata(path).map_err(|_| invalid("cannot read config"))?;
+    let link_meta = std::fs::symlink_metadata(path).map_err(|_| invalid("cannot read config"))?;
     let is_symlink = link_meta.file_type().is_symlink();
     let mut file = std::fs::OpenOptions::new()
         .read(true)
