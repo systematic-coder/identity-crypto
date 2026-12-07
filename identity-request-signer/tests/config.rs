@@ -1,9 +1,12 @@
 //! Config loading and validation tests. Never reads real files.
 
 use coded_error::CodedError;
+use common::{DeviceOnlyDir, LogSink, SERVER, T0};
 use identity_request_signer::config::Config;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+
+mod common;
 
 const BASE: &str = "\
 identity_dir = \"/tmp/identity\"\
@@ -146,6 +149,61 @@ identity_dir = \"/tmp/identity\"\
         CodedError::code(&cfg.validate().unwrap_err()),
         "identity.request_signer.config_invalid"
     );
+}
+
+#[test]
+fn a_config_without_a_socket_is_valid() {
+    let dir = DeviceOnlyDir::new(T0, 3_600);
+    let text = format!(
+        "identity_dir = {:?}\nexpected_principal = {:?}\nserver_id = {:?}\n",
+        dir.path(),
+        common::principal_string(dir.path()),
+        SERVER
+    );
+    let config = Config::parse(&text).unwrap();
+    assert!(config.socket.is_none());
+    config.validate().unwrap();
+}
+
+#[test]
+fn an_empty_socket_is_still_refused() {
+    let dir = DeviceOnlyDir::new(T0, 3_600);
+    let text = format!(
+        "identity_dir = {:?}\nexpected_principal = {:?}\nserver_id = {:?}\nsocket = \"\"\n",
+        dir.path(),
+        common::principal_string(dir.path()),
+        SERVER
+    );
+    let config = Config::parse(&text).unwrap();
+    assert_eq!(
+        config.validate().unwrap_err().to_string(),
+        "the configuration is invalid: the socket path must not be empty"
+    );
+}
+
+#[test]
+fn bind_without_a_socket_is_refused() {
+    let dir = DeviceOnlyDir::new(T0, 3_600);
+    let text = format!(
+        "identity_dir = {:?}\nexpected_principal = {:?}\nserver_id = {:?}\n",
+        dir.path(),
+        common::principal_string(dir.path()),
+        SERVER
+    );
+    let config = Config::parse(&text).unwrap();
+    let server = identity_request_signer::Server::new(
+        config,
+        common::TestClock::new(T0),
+        LogSink::new().sink(),
+    )
+    .unwrap();
+    match server.bind() {
+        Err(e) => assert_eq!(
+            e.to_string(),
+            "the configuration is invalid: serve mode needs a socket"
+        ),
+        Ok(_) => panic!("bind should refuse a config without a socket"),
+    }
 }
 
 const LOOSE_POLICY: &str = "\n[storage_policy]\nrefuse_group_or_other_access = true\n";

@@ -1,6 +1,6 @@
 [package]
 name = "identity-request-signer"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "A local signing helper: holds a device key and signs gRPC requests over a unix socket"

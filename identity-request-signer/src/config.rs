@@ -134,7 +134,8 @@ pub struct Config {
     pub expected_principal: String,
     #[serde(default)]
     pub refuse_principals: Vec<String>,
-    pub socket: PathBuf,
+    #[serde(default)]
+    pub socket: Option<PathBuf>,
     #[serde(default)]
     pub server_id: Option<String>,
     #[serde(default = "default_max_body")]
@@ -188,7 +189,11 @@ impl Config {
                 "the identity directory must not be empty",
             )));
         }
-        if self.socket.as_os_str().is_empty() {
+        if self
+            .socket
+            .as_ref()
+            .is_some_and(|p| p.as_os_str().is_empty())
+        {
             return Err(SignerError::ConfigInvalid(String::from(
                 "the socket path must not be empty",
             )));

@@ -258,14 +258,18 @@ impl Server {
     pub fn bind(self) -> Result<BoundServer, SignerError> {
         let uid = identity_keyfile::private_fs::effective_uid();
         let config = self.handler.config();
+        let socket = config
+            .socket
+            .clone()
+            .ok_or_else(|| SignerError::ConfigInvalid(String::from("serve mode needs a socket")))?;
         if config.storage_policy.refuse_running_as_root {
             check_not_root(uid)?;
         }
-        prepare_socket_dir(&config.socket, uid, &config.storage_policy)?;
+        prepare_socket_dir(&socket, uid, &config.storage_policy)?;
         // The socket is created 0600 from the start via a restrictive umask,
         // so there is no window where it is readable by others.
         let old_mask = unsafe { libc::umask(0o177) };
-        let bind_result = std::os::unix::net::UnixListener::bind(&config.socket);
+        let bind_result = std::os::unix::net::UnixListener::bind(&socket);
         unsafe {
             libc::umask(old_mask);
         }
@@ -273,10 +277,10 @@ impl Server {
             .map_err(|_| SignerError::SocketDir(String::from("the socket could not be bound")))?;
         // The socket is made owner-only right after bind; the 0700 parent
         // directory owned by the running uid is the guard.
-        std::fs::set_permissions(&config.socket, std::fs::Permissions::from_mode(0o600)).map_err(
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).map_err(
             |_| SignerError::SocketDir(String::from("the socket could not be made private")),
         )?;
-        let meta = std::fs::metadata(&config.socket).map_err(|_| {
+        let meta = std::fs::metadata(&socket).map_err(|_| {
             SignerError::SocketDir(String::from("the socket could not be inspected"))
         })?;
         // Part of creating the socket private, so it applies under every policy.
@@ -287,7 +291,7 @@ impl Server {
         }
         Ok(BoundServer {
             listener,
-            socket_path: config.socket.clone(),
+            socket_path: socket,
             max_line_bytes: config.max_line_bytes(),
             read_timeout_secs: config.read_timeout_secs(),
             core: Arc::new(self.handler),
