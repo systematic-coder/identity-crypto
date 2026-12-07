@@ -8,12 +8,14 @@ pub mod line;
 pub mod server;
 pub mod signing;
 
+pub use coded_error;
 pub use config::read_private_toml;
 pub use config::Config;
 pub use error::SignerError;
 pub use keys::{DelegationStatus, DeviceState, RENEWAL_MARGIN_DAYS};
 pub use line::read_request_line;
 pub use server::{
-    check_not_root, prepare_socket_dir, BoundServer, Op, OpContext, Running, Server, SignRequestOp,
+    check_not_root, error_json, handler_from_file, open, open_as, prepare_socket_dir,
+    standard_handler, BoundServer, Handler, Op, OpContext, Running, Server, SignRequestOp,
 };
 pub use signing::{Info, SignOutcome, SignParams, Signing};

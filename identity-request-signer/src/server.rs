@@ -28,7 +28,7 @@ fn log_refusal(log: &dyn Fn(&str), err: &SignerError) {
 }
 
 /// The JSON error line for a coded error.
-fn error_json(err: &SignerError) -> String {
+pub fn error_json(err: &SignerError) -> String {
     json!({
         "ok": false,
         "code": coded_error::CodedError::code(err),
@@ -118,9 +118,11 @@ impl Op for SignRequestOp {
     }
 }
 
-/// The shared request-handling core, usable from the owner and from
-/// connection threads.
-struct Core {
+/// The shared request-handling core: one request line in, one reply line out.
+/// Built by [`open_as`], [`open`], [`standard_handler`] or
+/// [`handler_from_file`], usable from the owner and from connection threads.
+pub struct Handler {
+    config: Config,
     max_line_bytes: usize,
     ops: Arc<RwLock<Vec<Box<dyn Op>>>>,
     signing: Arc<Signing>,
@@ -128,9 +130,9 @@ struct Core {
     log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
-impl Core {
+impl Handler {
     /// One line in, one JSON line out. Any refusal is logged with its code.
-    fn handle_line(&self, line: &[u8]) -> String {
+    pub fn handle_line(&self, line: &[u8]) -> String {
         match self.handle_line_result(line) {
             Ok(reply) => reply,
             Err(err) => {
@@ -173,11 +175,32 @@ impl Core {
         }
         Ok(out.to_string())
     }
+
+    /// Registers an op under its own name; `info` is reserved.
+    pub fn register_op(&mut self, op: Box<dyn Op>) -> Result<(), SignerError> {
+        let mut ops = self.ops.write().unwrap_or_else(|p| p.into_inner());
+        if op.name() == "info" || ops.iter().any(|existing| existing.name() == op.name()) {
+            return Err(SignerError::ConfigInvalid(String::from(
+                "an op with this name is already registered",
+            )));
+        }
+        ops.push(op);
+        Ok(())
+    }
+
+    /// The line-size cap the handler enforces before any parsing.
+    pub fn max_line_bytes(&self) -> usize {
+        self.max_line_bytes
+    }
+
+    /// The config the handler was opened with.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
 }
 
 pub struct Server {
-    config: Config,
-    core: Core,
+    handler: Handler,
 }
 
 pub struct BoundServer {
@@ -185,7 +208,7 @@ pub struct BoundServer {
     socket_path: PathBuf,
     max_line_bytes: usize,
     read_timeout_secs: u64,
-    core: Arc<Core>,
+    core: Arc<Handler>,
 }
 
 pub struct Running {
@@ -216,58 +239,33 @@ impl Server {
         clock: Arc<dyn Clock>,
         log: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Result<Server, SignerError> {
-        if config.storage_policy.refuse_running_as_root {
-            check_not_root(uid)?;
-        }
-        config.validate()?;
-        let device = Arc::new(DeviceState::load(
-            &config.identity_dir,
-            &config.expected_principal,
-            &config.refuse_principals,
-            &config.storage_policy,
-            clock,
-            log.clone(),
-        )?);
-        let signing = Signing::new(&config, Arc::clone(&device))?;
-        let max_line_bytes = config.max_line_bytes();
-        Ok(Server {
-            config,
-            core: Core {
-                max_line_bytes,
-                // The binary registers `sign_request`; the library starts empty.
-                ops: Arc::new(RwLock::new(Vec::new())),
-                signing: Arc::new(signing),
-                device,
-                log,
-            },
-        })
+        Ok(Server::from_handler(open_as(uid, config, clock, log)?))
+    }
+
+    /// Wraps a [`Handler`] in a socket server.
+    pub fn from_handler(handler: Handler) -> Server {
+        Server { handler }
     }
 
     pub fn register_op(&mut self, op: Box<dyn Op>) -> Result<(), SignerError> {
-        let mut ops = self.core.ops.write().unwrap_or_else(|p| p.into_inner());
-        if op.name() == "info" || ops.iter().any(|existing| existing.name() == op.name()) {
-            return Err(SignerError::ConfigInvalid(String::from(
-                "an op with this name is already registered",
-            )));
-        }
-        ops.push(op);
-        Ok(())
+        self.handler.register_op(op)
     }
 
     pub fn handle_line(&self, line: &[u8]) -> String {
-        self.core.handle_line(line)
+        self.handler.handle_line(line)
     }
 
     pub fn bind(self) -> Result<BoundServer, SignerError> {
         let uid = identity_keyfile::private_fs::effective_uid();
-        if self.config.storage_policy.refuse_running_as_root {
+        let config = self.handler.config();
+        if config.storage_policy.refuse_running_as_root {
             check_not_root(uid)?;
         }
-        prepare_socket_dir(&self.config.socket, uid, &self.config.storage_policy)?;
+        prepare_socket_dir(&config.socket, uid, &config.storage_policy)?;
         // The socket is created 0600 from the start via a restrictive umask,
         // so there is no window where it is readable by others.
         let old_mask = unsafe { libc::umask(0o177) };
-        let bind_result = std::os::unix::net::UnixListener::bind(&self.config.socket);
+        let bind_result = std::os::unix::net::UnixListener::bind(&config.socket);
         unsafe {
             libc::umask(old_mask);
         }
@@ -275,11 +273,10 @@ impl Server {
             .map_err(|_| SignerError::SocketDir(String::from("the socket could not be bound")))?;
         // The socket is made owner-only right after bind; the 0700 parent
         // directory owned by the running uid is the guard.
-        std::fs::set_permissions(&self.config.socket, std::fs::Permissions::from_mode(0o600))
-            .map_err(|_| {
-                SignerError::SocketDir(String::from("the socket could not be made private"))
-            })?;
-        let meta = std::fs::metadata(&self.config.socket).map_err(|_| {
+        std::fs::set_permissions(&config.socket, std::fs::Permissions::from_mode(0o600)).map_err(
+            |_| SignerError::SocketDir(String::from("the socket could not be made private")),
+        )?;
+        let meta = std::fs::metadata(&config.socket).map_err(|_| {
             SignerError::SocketDir(String::from("the socket could not be inspected"))
         })?;
         // Part of creating the socket private, so it applies under every policy.
@@ -290,10 +287,10 @@ impl Server {
         }
         Ok(BoundServer {
             listener,
-            socket_path: self.config.socket.clone(),
-            max_line_bytes: self.config.max_line_bytes(),
-            read_timeout_secs: self.config.read_timeout_secs(),
-            core: Arc::new(self.core),
+            socket_path: config.socket.clone(),
+            max_line_bytes: config.max_line_bytes(),
+            read_timeout_secs: config.read_timeout_secs(),
+            core: Arc::new(self.handler),
         })
     }
 }
@@ -304,6 +301,76 @@ pub fn check_not_root(uid: u32) -> Result<(), SignerError> {
     } else {
         Ok(())
     }
+}
+
+/// Opens a [`Handler`] as `uid`: the root check (when the policy asks for it),
+/// `config.validate()`, `DeviceState::load` and `Signing::new`. Registers no
+/// ops.
+pub fn open_as(
+    uid: u32,
+    config: Config,
+    clock: Arc<dyn Clock>,
+    log: Arc<dyn Fn(&str) + Send + Sync>,
+) -> Result<Handler, SignerError> {
+    if config.storage_policy.refuse_running_as_root {
+        check_not_root(uid)?;
+    }
+    config.validate()?;
+    let device = Arc::new(DeviceState::load(
+        &config.identity_dir,
+        &config.expected_principal,
+        &config.refuse_principals,
+        &config.storage_policy,
+        clock,
+        log.clone(),
+    )?);
+    let signing = Signing::new(&config, Arc::clone(&device))?;
+    Ok(Handler {
+        max_line_bytes: config.max_line_bytes(),
+        // The binary registers `sign_request`; the library starts empty.
+        ops: Arc::new(RwLock::new(Vec::new())),
+        signing: Arc::new(signing),
+        device,
+        log,
+        config,
+    })
+}
+
+/// [`open_as`] with the effective uid.
+pub fn open(
+    config: Config,
+    clock: Arc<dyn Clock>,
+    log: Arc<dyn Fn(&str) + Send + Sync>,
+) -> Result<Handler, SignerError> {
+    open_as(
+        identity_keyfile::private_fs::effective_uid(),
+        config,
+        clock,
+        log,
+    )
+}
+
+/// [`open`], then registers the built-in `sign_request` op: what both
+/// entrances (the socket server and the `sign` command) use.
+pub fn standard_handler(
+    config: Config,
+    clock: Arc<dyn Clock>,
+    log: Arc<dyn Fn(&str) + Send + Sync>,
+) -> Result<Handler, SignerError> {
+    let mut handler = open(config, clock, log)?;
+    handler.register_op(Box::new(SignRequestOp::new()))?;
+    Ok(handler)
+}
+
+/// [`Config::load`] (the file's own storage-policy checks), then
+/// [`standard_handler`].
+pub fn handler_from_file(
+    path: &Path,
+    clock: Arc<dyn Clock>,
+    log: Arc<dyn Fn(&str) + Send + Sync>,
+) -> Result<Handler, SignerError> {
+    let config = Config::load(path)?;
+    standard_handler(config, clock, log)
 }
 
 /// Checks the socket's parent directory and clears a stale socket. The parent
@@ -432,7 +499,7 @@ fn serve_connection(
     mut stream: std::os::unix::net::UnixStream,
     max_line_bytes: usize,
     read_timeout_secs: u64,
-    core: &Core,
+    core: &Handler,
 ) {
     use std::io::{BufReader, Write};
     let deadline = std::time::Instant::now() + Duration::from_secs(read_timeout_secs);

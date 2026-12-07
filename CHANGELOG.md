@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- identity-request-signer: new public `Handler` (one request line in, one reply line out) built by `open`, `open_as`, `standard_handler` or `handler_from_file`; `error_json` is public; `Server::from_handler`. `Server::new`/`new_as` are unchanged.
+
 - identity-keyfile 0.13.0, identity-request-signer 0.2.0 (identity-crypto, identity-request-auth unchanged): the libraries no longer have opinions about OS users and key storage. By default they accept a key directory or file owned by another user, with group or other access (0755, 0644), or reached through a symlink, and the signer starts as root. Each of these checks is now a flag in `KeyStoragePolicy`, all off by default. To keep the 0.12 behaviour, pass `KeyStoragePolicy::all()`.
 
   Still refused under every policy: files over the size caps, a non-regular file where a file belongs, a non-directory where a directory belongs, creating a lock file through a symlink, writing over a symlinked key or public file (a write would replace the link; `NotAFile`), creating a new identity through a symlinked directory, and signing with the principal's root key. Files and directories the libraries create are still created private (0700 / 0600, the signer socket 0600).
