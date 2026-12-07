@@ -191,3 +191,43 @@ pub fn config_text(dir: &std::path::Path, socket: &std::path::Path) -> String {
         socket
     )
 }
+
+/// Builds a private temp directory whose device file holds the identity's
+/// root (genesis) key duo and whose delegation names that key, using only the
+/// generated keys of a fresh `IdentityKeys::init` and the public keyfile and
+/// crypto APIs. The TempDir handle is kept for the life of the test.
+pub struct RootedDir {
+    _temp: tempfile::TempDir,
+}
+
+impl RootedDir {
+    pub fn path(&self) -> &std::path::Path {
+        self._temp.path()
+    }
+}
+
+pub fn build_genesis_device_dir(now: i64) -> RootedDir {
+    let temp = tempfile::TempDir::new().expect("temp identity dir");
+    std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("make the temp dir private");
+    let keys = identity_keyfile::IdentityKeys::init(temp.path(), now, 86_400)
+        .expect("init a generated identity");
+    let pid = keys.principal_id.clone();
+    // The transcript rule refuses a delegation whose delegated key equals the
+    // signing root, so the builder cannot sign one. `DeviceState::load` checks
+    // only that the delegation names the device key (no signature check), so
+    // the unsigned delegation bytes are enough to reach the key comparison.
+    let delegation = identity_crypto::device_delegation(
+        &pid,
+        &identity_crypto::signing_public(&keys.root),
+        &identity_crypto::signing_public(&keys.root),
+        &identity_crypto::encryption_public(&keys.root),
+        now,
+        now + 86_400,
+    );
+    identity_keyfile::write_duo(temp.path(), identity_keyfile::DEVICE_FILE, &keys.root)
+        .expect("write the genesis duo as the device file");
+    identity_keyfile::write_delegation(temp.path(), &delegation).expect("write the delegation");
+    identity_keyfile::write_principal_id(temp.path(), &pid).expect("write the agent id");
+    RootedDir { _temp: temp }
+}

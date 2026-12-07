@@ -23,7 +23,7 @@ const MAX_CONNECTIONS: usize = 32;
 const ACCEPT_POLL_MS: u64 = 20;
 
 /// A coded refusal, logged with its code only (no message text, no values).
-fn log_refusal(log: &dyn Fn(&str), err: &SignerError) {
+pub(crate) fn log_refusal(log: &dyn Fn(&str), err: &SignerError) {
     log(&format!("refused: {}", coded_error::CodedError::code(err)));
 }
 

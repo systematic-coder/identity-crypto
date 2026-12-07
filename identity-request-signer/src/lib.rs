@@ -1,6 +1,7 @@
 //! A local signing helper: holds a device key and signs requests over a unix
 //! socket. A plain signer: the caller says what to sign; the signer signs it.
 
+pub mod cli;
 pub mod config;
 pub mod error;
 pub mod keys;

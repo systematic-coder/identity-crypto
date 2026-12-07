@@ -55,3 +55,52 @@ fn no_service_names_in_the_crate() {
         "forbidden names found in the crate: {hits:?}"
     );
 }
+
+#[test]
+fn main_reaches_the_core_only_through_the_shared_entrances() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    // Built from parts so this file stays clean.
+    let forbidden_in_main = [
+        needle(&["Signing", "::", "sign_request"]),
+        needle(&["DeviceState", "::", "load"]),
+        needle(&["Config", "::", "load"]),
+        needle(&["Config", "::", "parse"]),
+        needle(&["register_op"]),
+        needle(&["open_as"]),
+        needle(&["json", "!"]),
+        needle(&["handle_line"]),
+    ];
+    let main = std::fs::read_to_string(root.join("src/main.rs")).expect("read main.rs");
+    for needle_text in &forbidden_in_main {
+        assert!(
+            !main.contains(needle_text.as_str()),
+            "main.rs must not contain {needle_text}"
+        );
+    }
+    assert!(main.contains("sign_once"), "main.rs must call sign_once");
+    assert!(main.contains("serve"), "main.rs must call serve");
+
+    let forbidden_in_cli = [
+        needle(&["Signing", "::", "sign_request"]),
+        needle(&["DeviceState", "::", "load"]),
+        needle(&["Config", "::", "load"]),
+        needle(&["Config", "::", "parse"]),
+        needle(&["register_op"]),
+        needle(&["open_as"]),
+    ];
+    let cli = std::fs::read_to_string(root.join("src/cli.rs")).expect("read cli.rs");
+    for needle_text in &forbidden_in_cli {
+        assert!(
+            !cli.contains(needle_text.as_str()),
+            "cli.rs must not contain {needle_text}"
+        );
+    }
+    assert!(
+        cli.contains("handler_from_file"),
+        "cli.rs must use handler_from_file"
+    );
+    assert!(
+        cli.contains("read_request_line"),
+        "cli.rs must use read_request_line"
+    );
+}

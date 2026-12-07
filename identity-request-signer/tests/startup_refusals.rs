@@ -6,7 +6,6 @@ mod common;
 use common::*;
 use identity_request_auth::Clock;
 use identity_request_signer::{DeviceState, SignerError};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -43,7 +42,7 @@ fn start_up_refusals_and_no_secrets_in_any_text() {
     // Root key refused through DeviceState::load when the device key equals the
     // genesis: a directory whose device file holds the root (genesis) signing
     // key and a delegation of that key, built with the keyfile/crypto APIs.
-    let rooted = build_genesis_device_dir();
+    let rooted = build_genesis_device_dir(T0);
     let result = device(rooted.path(), &[]);
     assert!(
         matches!(result, Err(SignerError::RootKey)),
@@ -135,46 +134,6 @@ fn start_up_refusals_and_no_secrets_in_any_text() {
     }
 }
 
-/// Builds a private temp directory whose device file holds the identity's
-/// root (genesis) key duo and whose delegation names that key, using only the
-/// generated keys of a fresh `IdentityKeys::init` and the public keyfile and
-/// crypto APIs. The TempDir handle is kept for the life of the test.
-struct RootedDir {
-    _temp: tempfile::TempDir,
-}
-
-impl RootedDir {
-    fn path(&self) -> &Path {
-        self._temp.path()
-    }
-}
-
-fn build_genesis_device_dir() -> RootedDir {
-    let temp = tempfile::TempDir::new().expect("temp identity dir");
-    std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700))
-        .expect("make the temp dir private");
-    let keys = identity_keyfile::IdentityKeys::init(temp.path(), T0, 86_400)
-        .expect("init a generated identity");
-    let pid = keys.principal_id.clone();
-    // The transcript rule refuses a delegation whose delegated key equals the
-    // signing root, so the builder cannot sign one. `DeviceState::load` checks
-    // only that the delegation names the device key (no signature check), so
-    // the unsigned delegation bytes are enough to reach the key comparison.
-    let delegation = identity_crypto::device_delegation(
-        &pid,
-        &identity_crypto::signing_public(&keys.root),
-        &identity_crypto::signing_public(&keys.root),
-        &identity_crypto::encryption_public(&keys.root),
-        T0,
-        T0 + 86_400,
-    );
-    identity_keyfile::write_duo(temp.path(), identity_keyfile::DEVICE_FILE, &keys.root)
-        .expect("write the genesis duo as the device file");
-    identity_keyfile::write_delegation(temp.path(), &delegation).expect("write the delegation");
-    identity_keyfile::write_principal_id(temp.path(), &pid).expect("write the agent id");
-    RootedDir { _temp: temp }
-}
-
 #[test]
 fn server_new_as_root_starts_by_default() {
     let dir = DeviceOnlyDir::new(T0, 3600);
@@ -215,7 +174,7 @@ fn server_new_as_root_is_refused_with_refuse_running_as_root_before_any_key_is_r
 
 #[test]
 fn the_root_key_is_refused_under_any_policy() {
-    let rooted = build_genesis_device_dir();
+    let rooted = build_genesis_device_dir(T0);
     let socket = rooted.path().join("unused.sock");
     let config = config_for(rooted.path(), &socket, Some(SERVER));
     for policy in [
