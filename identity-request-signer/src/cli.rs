@@ -88,7 +88,25 @@ pub fn serve(
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> Result<crate::server::Running, SignerError> {
     use crate::server::Server;
-    let handler = handler_from_file(config_path, clock, log.clone())?;
-    let bound = Server::from_handler(handler).bind()?;
+    let handler = match handler_from_file(config_path, clock, log.clone()) {
+        Ok(h) => h,
+        Err(e) => {
+            log(&format!(
+                "start refused: {}",
+                coded_error::CodedError::code(&e)
+            ));
+            return Err(e);
+        }
+    };
+    let bound = match Server::from_handler(handler).bind() {
+        Ok(b) => b,
+        Err(e) => {
+            log(&format!(
+                "start refused: {}",
+                coded_error::CodedError::code(&e)
+            ));
+            return Err(e);
+        }
+    };
     Ok(bound.spawn())
 }

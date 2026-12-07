@@ -46,8 +46,7 @@ fn main() {
             std::thread::park();
             running.stop();
         }
-        Err(e) => {
-            eprintln!("start refused: {}", coded_error::CodedError::code(&e));
+        Err(_) => {
             exit(1);
         }
     }
