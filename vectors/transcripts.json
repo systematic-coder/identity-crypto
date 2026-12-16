@@ -165,6 +165,210 @@
       "name": "principal_rename empty nonce"
     },
     {
+      "expected_hex": "6964656e7469747963727970746f2e616374696f6e2d61737369676e6d656e742e76310000000010336236613237626363656236613432640300000041046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f50300000041047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1000000056a6f622d310000000e46697820746865207061727365720000001b526561642074686520737065632e0a5468656e206669782069742e0300000041045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032000000006553f100",
+      "function": "action_assignment",
+      "input": {
+        "action_id": "job-1",
+        "assignee_genesis": {
+          "key": "045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032",
+          "scheme": "3"
+        },
+        "description": "Read the spec.\nThen fix it.",
+        "name": "Fix the parser",
+        "server_id": "3b6a27bcceb6a42d",
+        "signed_at": "1700000000",
+        "signer_genesis": {
+          "key": "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+          "scheme": "3"
+        },
+        "signing_key": {
+          "key": "047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1",
+          "scheme": "3"
+        }
+      },
+      "name": "action_assignment"
+    },
+    {
+      "expected_hex": "6964656e7469747963727970746f2e616374696f6e2d61737369676e6d656e742e76310000000010336236613237626363656236613432640300000041046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f50300000041047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1000000056a6f622d310000000c4772c3bcc39f6520f09f918b0000000fe29c9320c3bc6ec3af63c3b864c3a90300000041045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032000000006553f100",
+      "function": "action_assignment",
+      "input": {
+        "action_id": "job-1",
+        "assignee_genesis": {
+          "key": "045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032",
+          "scheme": "3"
+        },
+        "description": "✓ ünïcødé",
+        "name": "Grüße 👋",
+        "server_id": "3b6a27bcceb6a42d",
+        "signed_at": "1700000000",
+        "signer_genesis": {
+          "key": "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+          "scheme": "3"
+        },
+        "signing_key": {
+          "key": "047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1",
+          "scheme": "3"
+        }
+      },
+      "name": "action_assignment non-ascii"
+    },
+    {
+      "expected_hex": "6964656e7469747963727970746f2e616374696f6e2d61737369676e6d656e742e76310000000010336236613237626363656236613432640300000041046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f50300000041047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1000000056a6f622d310000000e4669782074686520706172736572000000000300000041045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032000000006553f100",
+      "function": "action_assignment",
+      "input": {
+        "action_id": "job-1",
+        "assignee_genesis": {
+          "key": "045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032",
+          "scheme": "3"
+        },
+        "description": "",
+        "name": "Fix the parser",
+        "server_id": "3b6a27bcceb6a42d",
+        "signed_at": "1700000000",
+        "signer_genesis": {
+          "key": "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+          "scheme": "3"
+        },
+        "signing_key": {
+          "key": "047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1",
+          "scheme": "3"
+        }
+      },
+      "name": "action_assignment empty description"
+    },
+    {
+      "expected_hex": "6964656e7469747963727970746f2e616374696f6e2d61737369676e6d656e742e76310000000010336236613237626363656236613432640300000041046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f50300000041047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1000000056a6f622d310000000e46697820746865207061727365720000001b526561642074686520737065632e0a5468656e206669782069742e0300000041045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032ffffffffffffffff",
+      "function": "action_assignment",
+      "input": {
+        "action_id": "job-1",
+        "assignee_genesis": {
+          "key": "045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032",
+          "scheme": "3"
+        },
+        "description": "Read the spec.\nThen fix it.",
+        "name": "Fix the parser",
+        "server_id": "3b6a27bcceb6a42d",
+        "signed_at": "-1",
+        "signer_genesis": {
+          "key": "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+          "scheme": "3"
+        },
+        "signing_key": {
+          "key": "047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1",
+          "scheme": "3"
+        }
+      },
+      "name": "action_assignment negative time"
+    },
+    {
+      "error": {
+        "field": "server_id",
+        "variant": "InvalidField"
+      },
+      "function": "action_assignment",
+      "input": {
+        "action_id": "job-1",
+        "assignee_genesis": {
+          "key": "045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032",
+          "scheme": "3"
+        },
+        "description": "Read the spec.\nThen fix it.",
+        "name": "Fix the parser",
+        "server_id": "",
+        "signed_at": "1700000000",
+        "signer_genesis": {
+          "key": "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+          "scheme": "3"
+        },
+        "signing_key": {
+          "key": "047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1",
+          "scheme": "3"
+        }
+      },
+      "name": "action_assignment empty server id"
+    },
+    {
+      "error": {
+        "field": "action_id",
+        "variant": "InvalidField"
+      },
+      "function": "action_assignment",
+      "input": {
+        "action_id": "",
+        "assignee_genesis": {
+          "key": "045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032",
+          "scheme": "3"
+        },
+        "description": "Read the spec.\nThen fix it.",
+        "name": "Fix the parser",
+        "server_id": "3b6a27bcceb6a42d",
+        "signed_at": "1700000000",
+        "signer_genesis": {
+          "key": "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+          "scheme": "3"
+        },
+        "signing_key": {
+          "key": "047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1",
+          "scheme": "3"
+        }
+      },
+      "name": "action_assignment empty action id"
+    },
+    {
+      "error": {
+        "field": "name",
+        "variant": "InvalidField"
+      },
+      "function": "action_assignment",
+      "input": {
+        "action_id": "job-1",
+        "assignee_genesis": {
+          "key": "045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032",
+          "scheme": "3"
+        },
+        "description": "Read the spec.\nThen fix it.",
+        "name": "",
+        "server_id": "3b6a27bcceb6a42d",
+        "signed_at": "1700000000",
+        "signer_genesis": {
+          "key": "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+          "scheme": "3"
+        },
+        "signing_key": {
+          "key": "047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1",
+          "scheme": "3"
+        }
+      },
+      "name": "action_assignment empty name"
+    },
+    {
+      "error": {
+        "field": "server_id",
+        "variant": "InvalidField"
+      },
+      "function": "action_assignment",
+      "input": {
+        "action_id": "job-1",
+        "assignee_genesis": {
+          "key": "045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032",
+          "scheme": "3"
+        },
+        "description": "Read the spec.\nThen fix it.",
+        "name": "",
+        "server_id": "",
+        "signed_at": "1700000000",
+        "signer_genesis": {
+          "key": "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+          "scheme": "3"
+        },
+        "signing_key": {
+          "key": "047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1",
+          "scheme": "3"
+        }
+      },
+      "name": "action_assignment empty server id and name"
+    },
+    {
       "expected_hex": "6964656e7469747963727970746f2e6b65792d64656c65676174696f6e2e7631000300000041046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f503000000410451590b7a515140d2d784c85608668fdfef8c82fd1f5be52421554a0dc3d033ede0c17da8904a727d8ae1bf36bf8a79260d012f00d4d80888d1d0bb44fda16da4020300000041047cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc4766997807775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1010300000041045ecbe4d1a6330a44c8f7ef951d4bf165e6c6b721efada985fb41661bc6e7fd6c8734640c4998ff7e374b06ce1a64a2ecd82ab036384fb83d9a79b127a27d5032000000006553f10000000000657b7e00",
       "function": "key_delegation",
       "input": {

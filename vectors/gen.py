@@ -37,6 +37,7 @@ TAGS = {
     "client_request_digest": "identitycrypto.client-request-digest.v1",
     "hosted_session": "identitycrypto.hosted-session.v1",
     "delivery": "identitycrypto.delivery.v2",
+    "action_assignment": "identitycrypto.action-assignment.v1",
 }
 
 
@@ -143,6 +144,21 @@ def principal_rename(i):
     non_empty("nonce", nonce)
     non_empty("new_name", i["new_name"].encode())
     return tag("principal_rename") + var(nonce) + p + text(i["new_name"])
+
+
+def action_assignment(i):
+    # Keys first, in the layout's order, then the non-empty texts.
+    signer = key(i["signer_genesis"], "signer_genesis")
+    signing = key(i["signing_key"], "signing_key")
+    assignee = key(i["assignee_genesis"], "assignee_genesis")
+    non_empty("server_id", i["server_id"].encode())
+    non_empty("action_id", i["action_id"].encode())
+    non_empty("name", i["name"].encode())
+    return (
+        tag("action_assignment") + text(i["server_id"]) + signer + signing
+        + text(i["action_id"]) + text(i["name"]) + text(i["description"])
+        + assignee + i64(i["signed_at"])
+    )
 
 
 def key_delegation(i):
@@ -351,7 +367,7 @@ def delivery(i):
 FUNCTIONS = {f.__name__: f for f in [
     key_challenge, principal_rename, key_delegation, key_revocation, root_rotation, session_delegation,
     signed_message, signed_document, approval, peer_revocation, request_digest,
-    client_request_digest, hosted_session, delivery,
+    client_request_digest, hosted_session, delivery, action_assignment,
 ]}
 
 # ---- cases ----
@@ -396,6 +412,20 @@ def cases():
     ok("principal_rename non-ascii", "principal_rename", with_(pr, new_name="Grüße 👋"))
     ok("principal_rename empty name", "principal_rename", with_(pr, new_name=""))
     ok("principal_rename empty nonce", "principal_rename", with_(pr, nonce=""))
+
+    aa = {"server_id": "3b6a27bcceb6a42d", "signer_genesis": K(1), "signing_key": K(2),
+          "action_id": "job-1", "name": "Fix the parser", "description": "Read the spec.\nThen fix it.",
+          "assignee_genesis": K(3), "signed_at": "1700000000"}
+    ok("action_assignment", "action_assignment", aa)
+    ok("action_assignment non-ascii", "action_assignment",
+       with_(aa, name="Grüße 👋", description="✓ ünïcødé"))
+    ok("action_assignment empty description", "action_assignment", with_(aa, description=""))
+    ok("action_assignment negative time", "action_assignment", with_(aa, signed_at="-1"))
+    ok("action_assignment empty server id", "action_assignment", with_(aa, server_id=""))
+    ok("action_assignment empty action id", "action_assignment", with_(aa, action_id=""))
+    ok("action_assignment empty name", "action_assignment", with_(aa, name=""))
+    ok("action_assignment empty server id and name", "action_assignment",
+       with_(aa, server_id="", name=""))
 
     kd = {"principal_genesis": K(1), "signing_root": K(5), "purpose": "2", "delegated": K(2),
           "delegated_encryption": K(3), "issued_at": "1700000000", "not_after": "1702592000"}

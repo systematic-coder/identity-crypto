@@ -97,6 +97,24 @@ fn run(function: &str, i: &Value) -> Result<Vec<u8>> {
             )?);
             principal_rename_transcript(&bytes(&i["nonce"]), &p, &s(&i["new_name"]))
         }
+        "action_assignment" => {
+            let pid =
+                |f: &str| PublicKey::try_from(&key(&i[f]).unwrap()).map(PrincipalId::from_genesis);
+            let (signer, assignee) = (pid("signer_genesis")?, pid("assignee_genesis")?);
+            let signing_key = PublicKey::p256(&bytes(&i["signing_key"]["key"]))?;
+            let (server_id, action_id) = (s(&i["server_id"]), s(&i["action_id"]));
+            let (name, description) = (s(&i["name"]), s(&i["description"]));
+            action_assignment_transcript(&ActionAssignmentInput {
+                server_id: &server_id,
+                signer: &signer,
+                signing_key: &signing_key,
+                action_id: &action_id,
+                name: &name,
+                description: &description,
+                assignee: &assignee,
+                signed_at_unix_seconds: int(&i["signed_at"]),
+            })
+        }
         "key_delegation" => key_delegation_transcript(&pb::KeyDelegation {
             principal_genesis: key(&i["principal_genesis"]),
             signing_root: key(&i["signing_root"]),
@@ -316,7 +334,7 @@ fn transcripts_match_the_independent_generator() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 110, "transcripts.json case count changed");
+    assert_eq!(checked, 118, "transcripts.json case count changed");
 }
 
 #[test]
