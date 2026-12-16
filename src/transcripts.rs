@@ -809,13 +809,15 @@ mod tests {
     #[test]
     fn action_assignment_layout() {
         let assigner_k = k();
+        let signing_k = k();
         let assignee_k = k();
-        let signer = PrincipalId::from_genesis(assigner_k.clone());
+        let signer = PrincipalId::from_genesis(assigner_k);
+        let signing_key = PrincipalId::from_genesis(signing_k.clone());
         let assignee = PrincipalId::from_genesis(assignee_k.clone());
         let i = ActionAssignmentInput {
             server_id: "srv",
             signer: &signer,
-            signing_key: &assigner_k,
+            signing_key: &signing_k,
             action_id: "run",
             name: "task",
             description: "longer",
@@ -827,7 +829,7 @@ mod tests {
         want.extend_from_slice(&[0, 0, 0, 3]);
         want.extend_from_slice(b"srv");
         want.extend_from_slice(&key_bytes(signer.genesis()));
-        want.extend_from_slice(&key_bytes(&assigner_k));
+        want.extend_from_slice(&key_bytes(signing_key.genesis()));
         want.extend_from_slice(&[0, 0, 0, 3]);
         want.extend_from_slice(b"run");
         want.extend_from_slice(&[0, 0, 0, 4]);
@@ -848,7 +850,7 @@ mod tests {
         want.extend_from_slice(&[0, 0, 0, 3]);
         want.extend_from_slice(b"srv");
         want.extend_from_slice(&key_bytes(signer.genesis()));
-        want.extend_from_slice(&key_bytes(&assigner_k));
+        want.extend_from_slice(&key_bytes(signing_key.genesis()));
         want.extend_from_slice(&[0, 0, 0, 3]);
         want.extend_from_slice(b"run");
         want.extend_from_slice(&[0, 0, 0, 4]);
