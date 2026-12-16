@@ -334,7 +334,10 @@ fn the_op_refuses_malformed_requests_without_echo() {
     });
     let mut malformed = Vec::new();
     let mut without_description = base.clone();
-    without_description["description"] = serde_json::Value::Null;
+    without_description
+        .as_object_mut()
+        .unwrap()
+        .remove("description");
     malformed.push(without_description);
     let mut string_time = base.clone();
     string_time["signed_at_unix_seconds"] = serde_json::json!("not-a-number");
