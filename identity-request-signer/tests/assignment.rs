@@ -365,6 +365,7 @@ fn the_op_refuses_malformed_requests_without_echo() {
         }
     }
 }
+
 #[test]
 fn signs_nothing_after_the_delegation_expired() {
     let dir = DeviceOnlyDir::new(T0, 3600);
