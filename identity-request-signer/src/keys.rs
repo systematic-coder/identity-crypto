@@ -28,6 +28,9 @@ pub struct DeviceState {
 struct DeviceStateInner {
     signer: RequestSigner,
     principal: String,
+    /// One copy of the device key: the credentials hold a clone of this Arc.
+    device: Arc<identity_crypto::jwk_duo::KeyDuo>,
+    principal_id: identity_crypto::PrincipalId,
     device_signing: identity_crypto::PublicKey,
     dir: PathBuf,
     storage_policy: KeyStoragePolicy,
@@ -101,13 +104,16 @@ impl DeviceState {
         if refuse_principals.contains(&principal) {
             return Err(SignerError::PrincipalRefused);
         }
-        let credentials = DeviceCredentials::new(keys.device, genesis);
+        let device = Arc::new(keys.device);
+        let credentials = DeviceCredentials::new(device.clone(), genesis);
         let signer = RequestSigner::new(credentials, clock.clone());
         let fingerprint = delegation_bytes(dir, storage_policy).map(|bytes| hash_bytes(&bytes));
         Ok(DeviceState {
             inner: DeviceStateInner {
                 signer,
                 principal,
+                device,
+                principal_id: keys.principal_id,
                 device_signing,
                 dir: dir.to_path_buf(),
                 storage_policy: *storage_policy,
@@ -240,5 +246,20 @@ impl DeviceState {
 
     pub fn request_signer(&self) -> &RequestSigner {
         &self.inner.signer
+    }
+
+    /// The device key as a signer, for signing outside the request path.
+    pub(crate) fn device_signer(&self) -> &dyn identity_crypto::Signer {
+        self.inner.device.as_ref()
+    }
+
+    /// The device signing public key this identity signs under.
+    pub(crate) fn device_signing_key(&self) -> &identity_crypto::PublicKey {
+        &self.inner.device_signing
+    }
+
+    /// The principal id this identity was loaded as.
+    pub(crate) fn principal_id(&self) -> &identity_crypto::PrincipalId {
+        &self.inner.principal_id
     }
 }

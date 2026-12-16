@@ -28,6 +28,28 @@ pub struct Info {
     pub renewal_due: bool,
 }
 
+/// The assignment to sign. The signer and its key are this helper's own
+/// identity.
+pub struct AssignmentParams<'a> {
+    /// The server id the assignment names. None: the configured one.
+    pub server_id: Option<&'a str>,
+    pub action_id: &'a str,
+    pub name: &'a str,
+    /// May be empty.
+    pub description: &'a str,
+    /// A canonical principal id.
+    pub assignee: &'a str,
+    /// Used as given; the service judges it.
+    pub signed_at_unix_seconds: i64,
+}
+
+/// A signed assignment.
+pub struct AssignmentOutcome {
+    pub public_key_hex: String,
+    pub signature: Vec<u8>,
+    pub days_left: i64,
+}
+
 pub struct Signing {
     config: Config,
     device: Arc<DeviceState>,
@@ -89,6 +111,60 @@ impl Signing {
         use base64::Engine;
         Ok(SignOutcome {
             header_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            days_left: self.device.status().days_left,
+        })
+    }
+
+    /// Signs the assignment with the device key, under the delegation.
+    pub fn sign_assignment(
+        &self,
+        params: &AssignmentParams<'_>,
+    ) -> Result<AssignmentOutcome, SignerError> {
+        if params.server_id == Some("") {
+            return Err(SignerError::BadRequest(String::from(
+                "the server id must not be empty",
+            )));
+        }
+        if params.action_id.is_empty() {
+            return Err(SignerError::BadRequest(String::from(
+                "the action id must not be empty",
+            )));
+        }
+        if params.name.is_empty() {
+            return Err(SignerError::BadRequest(String::from(
+                "the action name must not be empty",
+            )));
+        }
+        let server_id = match params.server_id {
+            Some(server_id) => server_id,
+            None => self.config.server_id.as_deref().ok_or_else(|| {
+                SignerError::BadRequest(String::from("no server id supplied and none configured"))
+            })?,
+        };
+        let assignee =
+            identity_crypto::PrincipalId::parse_canonical(params.assignee).map_err(|_| {
+                SignerError::BadRequest(String::from(
+                    "the assignee is not a canonical principal id",
+                ))
+            })?;
+        self.device.ensure_valid()?;
+        let input = identity_crypto::ActionAssignmentInput {
+            server_id,
+            signer: self.device.principal_id(),
+            signing_key: self.device.device_signing_key(),
+            action_id: params.action_id,
+            name: params.name,
+            description: params.description,
+            assignee: &assignee,
+            signed_at_unix_seconds: params.signed_at_unix_seconds,
+        };
+        let signature = identity_crypto::assignment_signature(self.device.device_signer(), &input)
+            .map_err(|_| {
+                SignerError::Internal(String::from("the assignment could not be signed"))
+            })?;
+        Ok(AssignmentOutcome {
+            public_key_hex: self.device.device_signing_key().to_hex(),
+            signature,
             days_left: self.device.status().days_left,
         })
     }

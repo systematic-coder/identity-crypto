@@ -19,4 +19,4 @@ pub use server::{
     check_not_root, error_json, handler_from_file, open, open_as, prepare_socket_dir,
     standard_handler, BoundServer, Handler, Op, OpContext, Running, Server, SignRequestOp,
 };
-pub use signing::{Info, SignOutcome, SignParams, Signing};
+pub use signing::{AssignmentOutcome, AssignmentParams, Info, SignOutcome, SignParams, Signing};
