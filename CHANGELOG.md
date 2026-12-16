@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- identity-request-signer 0.4.0: the op `sign_assignment` signs an Action's
+  assignment with the device key. `sign_request` is unchanged.
+
 - identity-crypto 0.13.0: the action-assignment.v1 transcript,
   `assignment_signature` and `verify_assignment`. Nothing existing changes.
 

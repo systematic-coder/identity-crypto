@@ -118,6 +118,75 @@ impl Op for SignRequestOp {
     }
 }
 
+/// The built-in op `sign_assignment`: signs an Action's assignment with the
+/// device key.
+pub struct SignAssignmentOp;
+
+impl SignAssignmentOp {
+    pub fn new() -> SignAssignmentOp {
+        SignAssignmentOp
+    }
+}
+
+impl Default for SignAssignmentOp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Op for SignAssignmentOp {
+    fn name(&self) -> &str {
+        "sign_assignment"
+    }
+
+    fn run(
+        &self,
+        ctx: &OpContext,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, SignerError> {
+        // One fixed message for every malformed request: values are never echoed.
+        const MALFORMED: &str = "the request must carry action_id, name, description and assignee strings, and a signed_at_unix_seconds integer, plus an optional server_id string";
+        let string_field = |key: &str| {
+            request
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .ok_or(SignerError::BadRequest(String::from(MALFORMED)))
+        };
+        let server_id = match request.get("server_id") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .ok_or(SignerError::BadRequest(String::from(MALFORMED)))?,
+            ),
+        };
+        let action_id = string_field("action_id")?;
+        let name = string_field("name")?;
+        let description = string_field("description")?;
+        let assignee = string_field("assignee")?;
+        let signed_at_unix_seconds = request
+            .get("signed_at_unix_seconds")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or(SignerError::BadRequest(String::from(MALFORMED)))?;
+        let outcome = ctx
+            .signing
+            .sign_assignment(&crate::signing::AssignmentParams {
+                server_id,
+                action_id,
+                name,
+                description,
+                assignee,
+                signed_at_unix_seconds,
+            })?;
+        use base64::Engine;
+        Ok(json!({
+            "public_key": outcome.public_key_hex,
+            "signature_b64": base64::engine::general_purpose::STANDARD.encode(outcome.signature),
+            "days_left": outcome.days_left,
+        }))
+    }
+}
+
 /// The shared request-handling core: one request line in, one reply line out.
 /// Built by [`open_as`], [`open`], [`standard_handler`] or
 /// [`handler_from_file`], usable from the owner and from connection threads.
@@ -354,8 +423,8 @@ pub fn open(
     )
 }
 
-/// [`open`], then registers the built-in `sign_request` op: what both
-/// entrances (the socket server and the `sign` command) use.
+/// [`open`], then registers the built-in `sign_request` and `sign_assignment`
+/// ops: what both entrances (the socket server and the `sign` command) use.
 pub fn standard_handler(
     config: Config,
     clock: Arc<dyn Clock>,
@@ -363,6 +432,7 @@ pub fn standard_handler(
 ) -> Result<Handler, SignerError> {
     let mut handler = open(config, clock, log)?;
     handler.register_op(Box::new(SignRequestOp::new()))?;
+    handler.register_op(Box::new(SignAssignmentOp::new()))?;
     Ok(handler)
 }
 
