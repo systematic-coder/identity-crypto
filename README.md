@@ -161,7 +161,7 @@ History is checked once; messages are checked against it.
   `identity_crypto::pb`): keys, delegations, signer chains, signed messages
   and documents, approvals, revocations.
 - **Transcripts** (`identity_crypto::transcripts`): the exact bytes every
-  signature covers, fourteen functions under `identitycrypto.*.v1` tags. Each
+  signature covers, fifteen functions under `identitycrypto.*.v1` tags. Each
   validates while it encodes; signer and verifier call the same function.
 - **`verify_p256`:** 64-byte `r||s`, both S forms, returning a
   `VerifiedSignature` witness bound to the key and the message.
@@ -190,6 +190,8 @@ passes `now`), no key generation or storage.
   margin.
 - `challenge_proof`, `rename_proof`, `rotation`, `revocation`: the signed
   proofs over their transcripts.
+- `assignment_signature`, `verify_assignment`: the assigner's signature over
+  an Action assignment (the `action-assignment.v1` transcript).
 
 A builder whose signer fails returns `Error::Signer(...)`; a key pair with no
 private half is `Error::Signer(SignerError::Unavailable)`. Builders never panic.

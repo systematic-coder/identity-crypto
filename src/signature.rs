@@ -1,8 +1,9 @@
 //! The one P-256 signature check. Signers build their transcript bytes and
 //! sign them with the `keys` builders (`delegate_device`,
-//! `sign_key_delegation`, `challenge_proof`, `rename_proof`, `rotation`,
-//! `revocation`), or use `SessionCredential::sign_message` for a signed
-//! message. The raw primitive under them is
+//! `sign_key_delegation`, `challenge_proof`, `rename_proof`,
+//! `assignment_signature`, `rotation`, `revocation`), or use
+//! `SessionCredential::sign_message` for a signed message. The raw primitive
+//! under them is
 //! `jwk_duo::SigningKeyPair::sign_bytes`, which callers should not use
 //! directly for a transcript.
 

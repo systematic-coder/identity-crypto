@@ -14,7 +14,10 @@ use crate::signer::sign_transcript;
 use crate::signer::Signer;
 use crate::transcripts;
 use crate::verify::check_unlisted_span;
-use crate::{pb, PrincipalId, PublicKey, PublicKeyDuo, Result};
+use crate::{
+    pb, ActionAssignmentInput, Error, PrincipalId, PublicKey, PublicKeyDuo, Result, Signature,
+    VerifiedSignature,
+};
 
 /// The signing half of a duo, as a validated public key.
 pub fn signing_public(duo: &KeyDuo) -> PublicKey {
@@ -113,6 +116,37 @@ pub fn rename_proof<S: Signer + ?Sized>(
 ) -> Result<Vec<u8>> {
     let transcript = transcripts::principal_rename_transcript(nonce, principal, new_name)?;
     sign_transcript(root, &transcript)
+}
+
+/// The assigner's signature over its Action assignment. Refuses a
+/// `signing_key` that is not the signer's own key.
+pub fn assignment_signature<S: Signer + ?Sized>(
+    device: &S,
+    i: &ActionAssignmentInput<'_>,
+) -> Result<Vec<u8>> {
+    if device.public_key() != *i.signing_key {
+        return Err(Error::InvalidField {
+            field: "signing_key",
+            reason: "is not the signer's key",
+        });
+    }
+    let transcript = transcripts::action_assignment_transcript(i)?;
+    sign_transcript(device, &transcript)
+}
+
+/// Checks the assigner's signature over its Action assignment, under the
+/// `signing_key` the input names. It does not check that the key belongs to
+/// the signer, was valid at the time, or may assign: the caller does.
+pub fn verify_assignment(
+    i: &ActionAssignmentInput<'_>,
+    signature: &[u8],
+) -> Result<VerifiedSignature> {
+    let transcript = transcripts::action_assignment_transcript(i)?;
+    crate::signer::verify_signature(
+        i.signing_key,
+        &transcript,
+        &Signature::from_bytes(signature.to_vec()),
+    )
 }
 
 /// The old root's signed succession by `new_root`.
@@ -510,5 +544,108 @@ mod tests {
                 .new_root,
             rot.new_root
         );
+    }
+
+    #[test]
+    fn assignment_signature_verifies() {
+        let (root, _) = genesis();
+        let assigner = duo();
+        let signer = principal_id(&root);
+        let assignee = principal_id(&assigner);
+        let signing_key = signing_public(&root);
+        let i = ActionAssignmentInput {
+            server_id: "srv",
+            signer: &signer,
+            signing_key: &signing_key,
+            action_id: "run",
+            name: "task",
+            description: "does things",
+            assignee: &assignee,
+            signed_at_unix_seconds: T,
+        };
+        let sig = assignment_signature(&root, &i).unwrap();
+        assert!(verify_assignment(&i, &sig).is_ok());
+    }
+
+    #[test]
+    fn assignment_signature_refuses_another_key() {
+        let (root, _) = genesis();
+        let other = duo();
+        let signer = principal_id(&root);
+        let assignee = principal_id(&other);
+        let i = ActionAssignmentInput {
+            server_id: "srv",
+            signer: &signer,
+            signing_key: &signing_public(&other),
+            action_id: "run",
+            name: "task",
+            description: "does things",
+            assignee: &assignee,
+            signed_at_unix_seconds: T,
+        };
+        assert_eq!(
+            assignment_signature(&root, &i).unwrap_err(),
+            Error::InvalidField {
+                field: "signing_key",
+                reason: "is not the signer's key"
+            }
+        );
+    }
+
+    #[test]
+    fn assignment_signature_covers_every_field() {
+        let (root, _) = genesis();
+        let other = duo();
+        let signer = principal_id(&root);
+        let assignee = principal_id(&other);
+        let signing_key = signing_public(&root);
+        let base = ActionAssignmentInput {
+            server_id: "srv",
+            signer: &signer,
+            signing_key: &signing_key,
+            action_id: "run",
+            name: "task",
+            description: "does things",
+            assignee: &assignee,
+            signed_at_unix_seconds: T,
+        };
+        let sig = assignment_signature(&root, &base).unwrap();
+        let bad = |i: &ActionAssignmentInput<'_>| {
+            assert_eq!(verify_assignment(i, &sig).unwrap_err(), Error::BadSignature);
+        };
+        bad(&ActionAssignmentInput {
+            server_id: "srv2",
+            ..base
+        });
+        bad(&ActionAssignmentInput {
+            signer: &assignee,
+            ..base
+        });
+        bad(&ActionAssignmentInput {
+            action_id: "stop",
+            ..base
+        });
+        bad(&ActionAssignmentInput {
+            name: "other",
+            ..base
+        });
+        bad(&ActionAssignmentInput {
+            description: "does other things",
+            ..base
+        });
+        bad(&ActionAssignmentInput {
+            assignee: &signer,
+            ..base
+        });
+        bad(&ActionAssignmentInput {
+            signed_at_unix_seconds: T + 1,
+            ..base
+        });
+        // Moving a character between adjacent variable-length fields.
+        bad(&ActionAssignmentInput {
+            name: "tas",
+            description: "kdoes things",
+            ..base
+        });
     }
 }

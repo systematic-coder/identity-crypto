@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- identity-crypto 0.13.0: the action-assignment.v1 transcript,
+  `assignment_signature` and `verify_assignment`. Nothing existing changes.
+
 - identity-request-signer 0.3.0: `Config.socket` is `Option<PathBuf>`. A config without `socket` is valid; an empty one is still refused; `Server::bind` refuses a config without one with `config_invalid` ("serve mode needs a socket"). Old configs keep working.
 
 - identity-request-signer: new public `Handler` (one request line in, one reply line out) built by `open`, `open_as`, `standard_handler` or `handler_from_file`; `error_json` is public; `Server::from_handler`. `Server::new`/`new_as` are unchanged.

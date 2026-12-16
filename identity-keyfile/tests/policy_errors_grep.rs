@@ -31,7 +31,10 @@ fn without_functions(file: &str, text: &str) -> String {
         }
         let start = rest
             .find(&format!("\nfn {function}("))
-            .or_else(|| rest.find(&format!("\npub fn {function}(")).or_else(|| rest.find(&format!("\npub(crate) fn {function}("))))
+            .or_else(|| {
+                rest.find(&format!("\npub fn {function}("))
+                    .or_else(|| rest.find(&format!("\npub(crate) fn {function}(")))
+            })
             .unwrap_or_else(|| panic!("{file}: no top-level fn {function}"));
         let end = start + rest[start..].find("\n}\n").expect("function end") + 3;
         rest.replace_range(start..end, "");

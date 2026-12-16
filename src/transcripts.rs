@@ -25,8 +25,9 @@ pub const REQUEST_DIGEST_TAG: &str = "identitycrypto.request-digest.v1";
 pub const CLIENT_REQUEST_DIGEST_TAG: &str = "identitycrypto.client-request-digest.v1";
 pub const HOSTED_SESSION_TAG: &str = "identitycrypto.hosted-session.v1";
 pub const DELIVERY_TAG: &str = "identitycrypto.delivery.v2";
+pub const ACTION_ASSIGNMENT_TAG: &str = "identitycrypto.action-assignment.v1";
 
-pub const ALL_TAGS: [&str; 14] = [
+pub const ALL_TAGS: [&str; 15] = [
     KEY_CHALLENGE_TAG,
     PRINCIPAL_RENAME_TAG,
     KEY_DELEGATION_TAG,
@@ -41,6 +42,7 @@ pub const ALL_TAGS: [&str; 14] = [
     CLIENT_REQUEST_DIGEST_TAG,
     HOSTED_SESSION_TAG,
     DELIVERY_TAG,
+    ACTION_ASSIGNMENT_TAG,
 ];
 
 struct Enc(Vec<u8>);
@@ -165,6 +167,37 @@ pub fn principal_rename_transcript(
     e.var(nonce)?;
     e.principal(principal.genesis())?;
     e.var(new_name.as_bytes())?;
+    Ok(e.finish())
+}
+
+/// What an assigner signs when it gives an Action to an agent.
+#[derive(Clone, Copy)]
+pub struct ActionAssignmentInput<'a> {
+    pub server_id: &'a str,
+    pub signer: &'a PrincipalId,
+    pub signing_key: &'a PublicKey,
+    pub action_id: &'a str,
+    pub name: &'a str,
+    pub description: &'a str,
+    pub assignee: &'a PrincipalId,
+    pub signed_at_unix_seconds: i64,
+}
+
+/// `action-assignment.v1 := tag ‖ len(server_id) ‖ PRINCIPAL(signer) ‖ KEY(signing_key)
+/// ‖ len(action_id) ‖ len(name) ‖ len(description) ‖ PRINCIPAL(assignee) ‖ signed_at`.
+pub fn action_assignment_transcript(i: &ActionAssignmentInput<'_>) -> Result<Vec<u8>> {
+    non_empty("server_id", i.server_id.as_bytes())?;
+    non_empty("action_id", i.action_id.as_bytes())?;
+    non_empty("name", i.name.as_bytes())?;
+    let mut e = Enc::new(ACTION_ASSIGNMENT_TAG);
+    e.var(i.server_id.as_bytes())?;
+    e.principal(i.signer.genesis())?;
+    e.key(i.signing_key)?;
+    e.var(i.action_id.as_bytes())?;
+    e.var(i.name.as_bytes())?;
+    e.var(i.description.as_bytes())?;
+    e.principal(i.assignee.genesis())?;
+    e.i64(i.signed_at_unix_seconds);
     Ok(e.finish())
 }
 
@@ -771,6 +804,115 @@ mod tests {
                 reason: "empty"
             })
         );
+    }
+
+    #[test]
+    fn action_assignment_layout() {
+        let assigner_k = k();
+        let assignee_k = k();
+        let signer = PrincipalId::from_genesis(assigner_k.clone());
+        let assignee = PrincipalId::from_genesis(assignee_k.clone());
+        let i = ActionAssignmentInput {
+            server_id: "srv",
+            signer: &signer,
+            signing_key: &assigner_k,
+            action_id: "run",
+            name: "task",
+            description: "longer",
+            assignee: &assignee,
+            signed_at_unix_seconds: 42,
+        };
+        let t = action_assignment_transcript(&i).unwrap();
+        let mut want = b"identitycrypto.action-assignment.v1\0".to_vec();
+        want.extend_from_slice(&[0, 0, 0, 3]);
+        want.extend_from_slice(b"srv");
+        want.extend_from_slice(&key_bytes(signer.genesis()));
+        want.extend_from_slice(&key_bytes(&assigner_k));
+        want.extend_from_slice(&[0, 0, 0, 3]);
+        want.extend_from_slice(b"run");
+        want.extend_from_slice(&[0, 0, 0, 4]);
+        want.extend_from_slice(b"task");
+        want.extend_from_slice(&[0, 0, 0, 6]);
+        want.extend_from_slice(b"longer");
+        want.extend_from_slice(&key_bytes(assignee.genesis()));
+        want.extend_from_slice(&42i64.to_be_bytes());
+        assert_eq!(t, want);
+
+        // An empty description is valid.
+        let i = ActionAssignmentInput {
+            description: "",
+            ..i
+        };
+        let t = action_assignment_transcript(&i).unwrap();
+        let mut want = b"identitycrypto.action-assignment.v1\0".to_vec();
+        want.extend_from_slice(&[0, 0, 0, 3]);
+        want.extend_from_slice(b"srv");
+        want.extend_from_slice(&key_bytes(signer.genesis()));
+        want.extend_from_slice(&key_bytes(&assigner_k));
+        want.extend_from_slice(&[0, 0, 0, 3]);
+        want.extend_from_slice(b"run");
+        want.extend_from_slice(&[0, 0, 0, 4]);
+        want.extend_from_slice(b"task");
+        want.extend_from_slice(&[0, 0, 0, 0]);
+        want.extend_from_slice(&key_bytes(assignee.genesis()));
+        want.extend_from_slice(&42i64.to_be_bytes());
+        assert_eq!(t, want);
+    }
+
+    #[test]
+    fn action_assignment_checks() {
+        let signing_key = k();
+        let signer = PrincipalId::from_genesis(k());
+        let assignee = PrincipalId::from_genesis(k());
+        let base = ActionAssignmentInput {
+            server_id: "srv",
+            signer: &signer,
+            signing_key: &signing_key,
+            action_id: "run",
+            name: "task",
+            description: "d",
+            assignee: &assignee,
+            signed_at_unix_seconds: 1,
+        };
+        let empty = |field: &'static str| -> Result<Vec<u8>> {
+            Err(Error::InvalidField {
+                field,
+                reason: "empty",
+            })
+        };
+        assert_eq!(
+            action_assignment_transcript(&ActionAssignmentInput {
+                server_id: "",
+                ..base
+            }),
+            empty("server_id")
+        );
+        assert_eq!(
+            action_assignment_transcript(&ActionAssignmentInput {
+                action_id: "",
+                ..base
+            }),
+            empty("action_id")
+        );
+        assert_eq!(
+            action_assignment_transcript(&ActionAssignmentInput { name: "", ..base }),
+            empty("name")
+        );
+        // Order when several are empty.
+        assert_eq!(
+            action_assignment_transcript(&ActionAssignmentInput {
+                server_id: "",
+                name: "",
+                ..base
+            }),
+            empty("server_id")
+        );
+        // An empty description is valid.
+        assert!(action_assignment_transcript(&ActionAssignmentInput {
+            description: "",
+            ..base
+        })
+        .is_ok());
     }
 
     /// Genesis and current root differ (a rotated principal), so the field

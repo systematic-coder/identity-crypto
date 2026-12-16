@@ -55,8 +55,9 @@ pub use clock::{now_timestamp, now_unix};
 pub use document::{check_document_time, document_id, sign_document, DocumentDraft};
 pub use error::{Error, Result};
 pub use keys::{
-    challenge_proof, delegate_device, device_delegation, encryption_public, principal_id,
-    rename_proof, renewal_due, revocation, rotation, sign_key_delegation, signing_public,
+    assignment_signature, challenge_proof, delegate_device, device_delegation, encryption_public,
+    principal_id, rename_proof, renewal_due, revocation, rotation, sign_key_delegation,
+    signing_public, verify_assignment,
 };
 pub use principal::{PrincipalId, ShortId};
 pub use public_key::{PublicKey, PublicKeyDuo};
@@ -69,7 +70,7 @@ pub use session::{
 };
 pub use signature::{verify_p256, VerifiedSignature};
 pub use signer::{verify_signature, Signature, Signer, SignerError};
-pub use transcripts::message_nonce;
+pub use transcripts::{message_nonce, ActionAssignmentInput};
 pub use verify::{
     verify_approval, verify_carried_message, verify_chain, verify_peer_revocation,
     verify_root_device_delegation, verify_signed_message, verify_signed_message_trusted_devices,
