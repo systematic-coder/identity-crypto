@@ -213,7 +213,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 [[package]]
 name = "coded-error"
 version = "0.3.0"
-source = "git+https://github.com/systematic-coder/coded-error.git?rev=390ba468540b62e1e90a3dce76dfa0dbcf44fee4#390ba468540b62e1e90a3dce76dfa0dbcf44fee4"
+source = "git+https://github.com/systematic-coder/coded-error.git?rev=ad7215039514a765872e9fa9a98e3c1a29dc1e9e#ad7215039514a765872e9fa9a98e3c1a29dc1e9e"
 dependencies = [
  "coded-error-derive",
  "sha2 0.10.9",
@@ -223,7 +223,7 @@ dependencies = [
 [[package]]
 name = "coded-error-derive"
 version = "0.3.0"
-source = "git+https://github.com/systematic-coder/coded-error.git?rev=390ba468540b62e1e90a3dce76dfa0dbcf44fee4#390ba468540b62e1e90a3dce76dfa0dbcf44fee4"
+source = "git+https://github.com/systematic-coder/coded-error.git?rev=ad7215039514a765872e9fa9a98e3c1a29dc1e9e#ad7215039514a765872e9fa9a98e3c1a29dc1e9e"
 dependencies = [
  "proc-macro2",
  "quote",
