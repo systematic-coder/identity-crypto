@@ -30,7 +30,7 @@ impl<K: TrustedDevices> Verifier<K> {
     /// Accepts a request when the core accepts it ([`crate::open_signed_request`])
     /// for the device keys this verifier's [`TrustedDevices`] gives for the
     /// claimed principal. The cheap checks (size, audience, body type,
-    /// signature present, nonce length, body equality) run before the lookup,
+    /// header carries no body, signature present, nonce length) run before the lookup,
     /// so a malformed request never costs one.
     #[allow(
         clippy::too_many_arguments,
@@ -53,9 +53,6 @@ impl<K: TrustedDevices> Verifier<K> {
             received_body,
             max_body,
         )?;
-        if signed.body != received_body {
-            return Err(AuthError::BodyMismatch);
-        }
 
         let genesis = claimed_genesis(signed)?;
         let devices = self

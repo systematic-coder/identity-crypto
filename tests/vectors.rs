@@ -142,7 +142,7 @@ fn run(function: &str, i: &Value) -> Result<Vec<u8>> {
         "session_delegation" => session_delegation_transcript(&cert(i).unwrap()),
         "signed_message" => {
             let chain = chain_of(i, cert(&i["session"]));
-            signed_message_transcript(&signed_message(i, chain, vec![]))
+            signed_message_transcript(&signed_message(i, chain, vec![]), MessageBody::Carried)
         }
         "hosted_session" => hosted_session_transcript(&cert(i).unwrap()),
         "delivery" => delivery_transcript(&pb::Delivery {
@@ -444,7 +444,7 @@ fn message_vector() {
             chain_of(m_in, Some(cert.clone())),
             bytes(&case["signature_hex"]),
         );
-        let transcript = signed_message_transcript(&message).unwrap();
+        let transcript = signed_message_transcript(&message, MessageBody::Carried).unwrap();
         assert_eq!(
             hex::encode(&transcript),
             s(&case["transcript_hex"]),

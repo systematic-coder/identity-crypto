@@ -29,7 +29,7 @@ TAGS = {
     "key_revocation": "identitycrypto.key-revocation.v1",
     "root_rotation": "identitycrypto.root-rotation.v1",
     "session_delegation": "identitycrypto.session-delegation.v1",
-    "signed_message": "identitycrypto.signed-message.v1",
+    "signed_message": "identitycrypto.signed-message.v2",
     "signed_document": "identitycrypto.signed-document.v1",
     "approval": "identitycrypto.approval.v1",
     "peer_revocation": "identitycrypto.peer-revocation.v1",
@@ -242,7 +242,8 @@ def signed_message(i):
     out += fixed("nonce", bytes.fromhex(i["nonce"]), 16) + i64(i["issued_at"])
     reply = i["in_reply_to_nonce"]
     out += b"\x00" if reply is None else b"\x01" + fixed("in_reply_to_nonce", bytes.fromhex(reply), 16)
-    return out + text(i["body_type"]) + var(bytes.fromhex(i["body"]))
+    # The body enters as its SHA-256: 32 raw bytes, no length prefix.
+    return out + text(i["body_type"]) + hashlib.sha256(bytes.fromhex(i["body"])).digest()
 
 
 def signed_document(i):

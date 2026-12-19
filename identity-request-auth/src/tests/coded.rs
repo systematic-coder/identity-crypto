@@ -45,8 +45,8 @@ fn table() -> Vec<(AuthError, &'static str, ErrorClass, Code)> {
             Code::Unauthenticated,
         ),
         (
-            AuthError::BodyMismatch,
-            "body_mismatch",
+            AuthError::BodyInHeader,
+            "body_in_header",
             L,
             Code::Unauthenticated,
         ),

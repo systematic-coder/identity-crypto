@@ -38,9 +38,9 @@ pub enum AuthError {
     #[error("the nonce must be 16 bytes, got {0}")]
     #[coded(code = "nonce_length", class = Logical, grpc = Unauthenticated)]
     NonceLength(usize),
-    #[error("the request bytes differ from the signed body")]
-    #[coded(code = "body_mismatch", class = Logical, grpc = Unauthenticated)]
-    BodyMismatch,
+    #[error("the signed request header carries a body; the body travels beside it")]
+    #[coded(code = "body_in_header", class = Logical, grpc = Unauthenticated)]
+    BodyInHeader,
     #[error("the request body is {len} bytes; the limit is {max}")]
     #[coded(code = "body_too_large", class = Logical, grpc = ResourceExhausted)]
     BodyTooLarge { len: usize, max: usize },

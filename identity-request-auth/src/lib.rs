@@ -1,10 +1,11 @@
 //! Per-request signing and verification over `identity_crypto`.
 //!
-//! Each request carries one `identity_crypto` `SignedMessage` (`signed-message.v1`)
+//! Each request carries one `identity_crypto` `SignedMessage` (`signed-message.v2`)
 //! signed by a short-lived session key. The signature covers the audience
-//! (`"<service>:<method>@<server id>"`), the body type, the exact request bytes
-//! and a 16-byte nonce. A replay cache refuses a nonce seen twice inside the
-//! skew window.
+//! (`"<service>:<method>@<server id>"`), the body type, the SHA-256 of the exact
+//! request bytes and a 16-byte nonce. The message travels without its body
+//! (`MessageBody::Detached`): the body is the request itself. A replay cache
+//! refuses a nonce seen twice inside the skew window.
 //!
 //! The crate has two layers:
 //!

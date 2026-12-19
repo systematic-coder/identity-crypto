@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- identity-crypto 0.14.0, identity-request-auth 0.3.0, identity-request-signer 0.5.0 (wire change, approved by gp 2026-12-19): signed requests are no longer capped by the HTTP header limit. A request's whole `SignedMessage`, body included, used to travel in the `x-request-bin` header, so a body near 16 KiB failed with HTTP 431 (`header_list_way_too_large`).
+  - New transcript `identitycrypto.signed-message.v2`: as v1, with `len(body)` replaced by `sha256(body)` (32 raw bytes, no length). `signed-message.v1` is gone: v1 signatures no longer verify, and there is no dual-read. Every signer and verifier moves together. `delivery.v2` keeps its tag; its entries now embed v2 transcripts, which carry their own tag.
+  - New `MessageBody { Carried, Detached(&[u8]) }`, the one rule for which bytes are the body: `Carried` is the message's own `body` field (message-attestation, `Delivery`); `Detached(b)` is a body travelling beside the message (a request frame), and the message's `body` must then be empty (`InvalidField { field: "body" }`). `signed_message_transcript(m, body)`, `verify_signed_message(msg, body, ..)` and `verify_signed_message_trusted_devices(msg, body, ..)` take it; `verify_carried_message` always uses `Carried`. `body()` of the verified result is the hashed bytes in both forms. Signing (`SessionCredential::sign_message`, `HostedSessionCredential::sign_message`) is unchanged and returns a carried message.
+  - `Carried(B)` and `Detached(B)` give the same transcript, as the body did in v1: a carried message could be presented as a request only if its audience and body type are a method's, and the nonce cache still applies.
+  - identity-request-auth: `seal_request` returns the header form (empty `body`). The server hashes the bytes inside the gRPC frame (prefix stripped, before any decode). `SignerVerifier::verify(msg, received_body, audience, when)` gains the received body. `precheck_request` refuses a header that carries a body with the new `AuthError::BodyInHeader` (`identity.request_auth.body_in_header`), before the device lookup. The body-equality check is gone and `AuthError::BodyMismatch` (`identity.request_auth.body_mismatch`) is deleted: a changed body now fails the signature, `Verify(BadSignature)` (`identity.request_auth.verify`).
+  - identity-request-signer: `sign_request`'s `header_b64` decodes to a message with an empty `body`; send the body as the request itself.
+  - Consumers: re-pin all of identity-crypto, identity-request-auth and identity-request-signer at once; pass a `MessageBody` to the verify functions (`Carried` where the body is in the message); expect `identity.request_auth.verify` where `body_mismatch` was expected; regenerate any independent transcript vectors (signed-message.v2 and the delivery entries that embed it).
+
 - identity-request-signer 0.4.0: the op `sign_assignment` signs an Action's
   assignment with the device key. `sign_request` is unchanged.
 

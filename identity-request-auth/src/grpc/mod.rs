@@ -2,12 +2,15 @@
 //!
 //! The client ([`SignRequests`]) buffers one unary or server-streaming request,
 //! signs its message bytes and attaches the `SignedMessage` as the binary
-//! metadata header [`REQUEST_HEADER`]. The server ([`RequestAuthLayer`]) reads
+//! metadata header [`REQUEST_HEADER`]. The header carries no body: the signature
+//! covers the SHA-256 of the message bytes, which travel only in the request, so
+//! the header has the same small size for any body. The server ([`RequestAuthLayer`]) reads
 //! that header, buffers the request, checks it through [`Verifier`] and puts the
 //! [`crate::VerifiedCaller`] in the request extensions.
 //!
 //! Both sides sign and check the message inside the gRPC length prefix: the
-//! prefix is stripped, and the bytes after it are what the signature covers.
+//! prefix is stripped, and the SHA-256 of the bytes after it is what the
+//! signature covers (before any protobuf decode).
 //!
 //! # What is signed, and what is not
 //!

@@ -67,7 +67,10 @@ impl RequestSigner {
 }
 
 /// Seals one request: a `SignedMessage` over `body`, bound to `audience` and
-/// `body_type`, under the current session. A fresh 16-byte nonce is drawn
+/// `body_type`, under the current session. It is the header form: the signature
+/// covers the SHA-256 of `body`, and the message's own `body` field is empty,
+/// because the body travels beside it (`MessageBody::Detached`, e.g. the gRPC
+/// frame). A fresh 16-byte nonce is drawn
 /// per call; the session renews at 60% of its life, after expiry, or when the
 /// clock has gone back to before the session's start.
 pub fn seal_request(
@@ -100,6 +103,11 @@ pub fn seal_request(
     let signed = held
         .credential
         .sign_message(None, audience, nonce, now, None, body_type, body)
+        .map(|mut signed| {
+            // The signature covers sha256(body) either way; the header leaves the body out.
+            signed.body = Vec::new();
+            signed
+        })
         .map_err(AuthError::Credential);
     *guard = Some(held);
     signed

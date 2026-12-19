@@ -70,7 +70,7 @@ pub use session::{
 };
 pub use signature::{verify_p256, VerifiedSignature};
 pub use signer::{verify_signature, Signature, Signer, SignerError};
-pub use transcripts::{message_nonce, ActionAssignmentInput};
+pub use transcripts::{message_nonce, ActionAssignmentInput, MessageBody};
 pub use verify::{
     verify_approval, verify_carried_message, verify_chain, verify_peer_revocation,
     verify_root_device_delegation, verify_signed_message, verify_signed_message_trusted_devices,

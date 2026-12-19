@@ -125,21 +125,28 @@ fn a_body_byte_changed_in_flight_is_refused() {
     tampered[0] ^= 1;
     assert_eq!(
         f.open(&signed, AUD, BODY_TYPE, &tampered),
-        Err(AuthError::BodyMismatch),
-        "one byte of difference is refused"
+        Err(AuthError::Verify(identity_crypto::Error::BadSignature)),
+        "the signature covers the body's hash: one byte of difference is refused"
     );
 }
 
 #[test]
-fn a_body_altered_inside_the_signed_message_fails_the_signature() {
+fn a_sealed_request_leaves_the_body_out_of_the_header() {
+    let f = fixture();
+    let signed = f.seal(AUD, BODY_TYPE, BODY);
+    assert!(signed.body.is_empty());
+}
+
+#[test]
+fn a_header_that_carries_a_body_is_refused() {
     let f = fixture();
     let mut signed = f.seal(AUD, BODY_TYPE, BODY);
-    signed.body[0] ^= 1;
-    let altered = signed.body.clone();
-    assert!(matches!(
-        f.open(&signed, AUD, BODY_TYPE, &altered),
-        Err(AuthError::Verify(_))
-    ));
+    signed.body = BODY.to_vec();
+    assert_eq!(
+        f.open(&signed, AUD, BODY_TYPE, BODY),
+        Err(AuthError::BodyInHeader),
+        "even when it is the very body that was signed"
+    );
 }
 
 #[test]

@@ -156,8 +156,8 @@ message SignedMessage {
   int64 issued_at_unix_seconds = 4;
   optional bytes in_reply_to_nonce = 5;
   string body_type = 6;                // type URL
-  bytes body = 7;                      // signed exactly as carried
-  bytes signature = 8;                 // session key over signed-message.v1, 64-byte r‖s
+  bytes body = 7;                      // signed as its SHA-256; empty when the body travels beside the message (a request header)
+  bytes signature = 8;                 // session key over signed-message.v2, 64-byte r‖s
   reserved 9;                          // future: signer_chain_sha256 (a cached-chain reference)
 }
 

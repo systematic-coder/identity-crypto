@@ -1,10 +1,11 @@
 //! Session minting and signed messages: the one place that builds a
-//! self-rooted session certificate (mode 0) and signs a `signed-message.v1`
+//! self-rooted session certificate (mode 0) and signs a `signed-message.v2`
 //! with the session key. Holds no clock; the caller chooses every window.
 
 use crate::signer::{sign_transcript, Signer};
 use crate::transcripts::{
     hosted_session_transcript, session_delegation_transcript, signed_message_transcript,
+    MessageBody,
 };
 use crate::verify::check_session_span;
 use crate::{jwk_duo, pb, Error, PrincipalId, PublicKey, Result};
@@ -56,7 +57,7 @@ pub fn mint_session<S: Signer + ?Sized>(
     Ok(SessionCredential { cert, key })
 }
 
-/// Builds a `SignedMessage` carrying `chain` and signs `signed-message.v1`
+/// Builds a `SignedMessage` carrying `chain` and signs `signed-message.v2`
 /// with the session key; the one construction both credentials share.
 #[allow(clippy::too_many_arguments)] // the wire fields, one per argument
 fn sign_with_chain(
@@ -79,7 +80,10 @@ fn sign_with_chain(
         body: body.to_vec(),
         signature: vec![],
     };
-    message.signature = sign_transcript(key, &signed_message_transcript(&message)?)?;
+    message.signature = sign_transcript(
+        key,
+        &signed_message_transcript(&message, MessageBody::Carried)?,
+    )?;
     Ok(message)
 }
 
@@ -97,7 +101,7 @@ impl SessionCredential {
         self.cert.not_after_unix_seconds
     }
 
-    /// Builds a `SelfRooted` message and signs `signed-message.v1` with the
+    /// Builds a `SelfRooted` message and signs `signed-message.v2` with the
     /// session key. `device_delegation` is `None` only in step 1, before any
     /// root exists to delegate the device. The step-2 verifier
     /// (`verify_signed_message`) rejects a `None` with
@@ -297,7 +301,7 @@ impl HostedSessionCredential {
         self.cert().not_after_unix_seconds
     }
 
-    /// Builds a `DaemonHosted` message and signs `signed-message.v1` with the
+    /// Builds a `DaemonHosted` message and signs `signed-message.v2` with the
     /// session key.
     #[allow(clippy::too_many_arguments)] // the wire fields, one per argument
     pub fn sign_message(
@@ -440,7 +444,7 @@ mod tests {
             .sign_message(None, AUD, [7; 16], T0 + 60, None, BODY_TYPE, b"hi")
             .unwrap();
         assert_eq!(
-            verify_signed_message(&without, AUD, &r, LIVE).unwrap_err(),
+            verify_signed_message(&without, MessageBody::Carried, AUD, &r, LIVE).unwrap_err(),
             Error::MissingField("self_rooted.device")
         );
         let with = cred
@@ -454,10 +458,48 @@ mod tests {
                 b"hi",
             )
             .unwrap();
-        let verified = verify_signed_message(&with, AUD, &r, LIVE).unwrap();
+        let verified = verify_signed_message(&with, MessageBody::Carried, AUD, &r, LIVE).unwrap();
         assert_eq!(verified.chain().principal(), &f.owner.id());
         assert_eq!(verified.chain().device(), &f.laptop.public());
         assert_eq!(verified.body(), b"hi");
+    }
+
+    #[test]
+    fn a_detached_body_verifies_and_a_changed_byte_does_not() {
+        let f = Fleet::new();
+        let cred = mint_session(&f.laptop, &f.owner.genesis(), T0, T0 + 3600).unwrap();
+        let r = f.resolver();
+        let body = vec![0x5a; 100_000];
+        let mut msg = cred
+            .sign_message(
+                Some(f.laptop_deleg.clone()),
+                AUD,
+                [7; 16],
+                T0 + 60,
+                None,
+                BODY_TYPE,
+                &body,
+            )
+            .unwrap();
+        msg.body.clear();
+        let verified =
+            verify_signed_message(&msg, MessageBody::Detached(&body), AUD, &r, LIVE).unwrap();
+        assert_eq!(verified.body(), &body[..], "body() is the detached bytes");
+        let mut changed = body.clone();
+        changed[50_000] ^= 1;
+        assert_eq!(
+            verify_signed_message(&msg, MessageBody::Detached(&changed), AUD, &r, LIVE)
+                .unwrap_err(),
+            Error::BadSignature
+        );
+        msg.body = body.clone();
+        assert_eq!(
+            verify_signed_message(&msg, MessageBody::Detached(&body), AUD, &r, LIVE).unwrap_err(),
+            Error::InvalidField {
+                field: "body",
+                reason: "must be empty when the body is detached",
+            }
+        );
     }
 
     #[test]
@@ -468,7 +510,7 @@ mod tests {
             .sign_message(None, AUD, [9; 16], T0, None, BODY_TYPE, b"hi")
             .unwrap();
         assert_eq!(msg.signature.len(), 64);
-        let transcript = signed_message_transcript(&msg).unwrap();
+        let transcript = signed_message_transcript(&msg, MessageBody::Carried).unwrap();
         verify_p256(&cred.session_public_key(), &transcript, &msg.signature).unwrap();
         assert!(verify_p256(&device.public(), &transcript, &msg.signature).is_err());
     }
@@ -612,7 +654,7 @@ mod tests {
         assert_eq!(h.session.as_ref(), Some(cred.cert()));
         verify_p256(
             &cred.session_public_key(),
-            &signed_message_transcript(&m).unwrap(),
+            &signed_message_transcript(&m, MessageBody::Carried).unwrap(),
             &m.signature,
         )
         .unwrap();
@@ -757,7 +799,7 @@ mod tests {
         let m = cred
             .sign_message(AUD, [5; 16], T0 + 60, None, BODY_TYPE, b"hi")
             .unwrap();
-        let v = verify_signed_message(&m, AUD, &f.resolver(), LIVE).unwrap();
+        let v = verify_signed_message(&m, MessageBody::Carried, AUD, &f.resolver(), LIVE).unwrap();
         assert_eq!(v.chain().principal(), &agent.id());
     }
 

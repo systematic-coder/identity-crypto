@@ -358,3 +358,185 @@ async fn from_device_keys_builds_a_working_channel() {
     .await;
     assert!(matches!(result, Err(ChannelError::EmptyServerId)));
 }
+
+// ── body size, tampering and the header form, over a real connection ───────
+
+/// A message whose encoding is well over 64 KiB, so it cannot fit in any header.
+fn big_message() -> Msg {
+    Msg {
+        text: "x".repeat(100_000),
+    }
+}
+
+#[allow(clippy::result_large_err)]
+async fn call_with<C>(channel: C, path: &'static str, msg: Msg) -> Result<Response<Msg>, Status>
+where
+    C: tonic::client::GrpcService<Body>,
+    C::Error: Into<tonic::codegen::StdError>,
+    C::ResponseBody: http_body::Body<Data = bytes::Bytes> + Send + 'static,
+    <C::ResponseBody as http_body::Body>::Error: Into<tonic::codegen::StdError> + Send,
+{
+    let mut grpc = tonic::client::Grpc::new(channel);
+    grpc.ready()
+        .await
+        .map_err(|e| Status::unavailable(e.into().to_string()))?;
+    grpc.unary(
+        Request::new(msg),
+        http::uri::PathAndQuery::from_static(path),
+        ProstCodec::<Msg, Msg>::default(),
+    )
+    .await
+}
+
+fn error_code(status: &Status) -> String {
+    status
+        .metadata()
+        .get("x-error-code")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_signed_request_over_64_kib_passes_end_to_end() {
+    let clock = FakeClock::new(T0);
+    let dir = TempIdentityDir::new(T0, 3600);
+    let keys = identity_keyfile::DeviceKeys::load(dir.path()).expect("device keys");
+    let principal = keys.principal_id.clone();
+    let devices = Arc::new(StaticDevices::new());
+    devices.trust(principal.genesis(), &signing_public(&keys.device));
+    let dyn_clock: Arc<dyn Clock> = clock.clone();
+    let (addr, seen) = serve(devices, dyn_clock.clone()).await;
+
+    let channel = SignedClient::<Channel>::from_device_keys(
+        keys,
+        endpoint(addr),
+        AudienceSource::Fixed(SERVER.into()),
+        dyn_clock,
+        sign_layer,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("from_device_keys: {e}"));
+    // The header that goes with it stays small whatever the body's size.
+    {
+        use prost::Message;
+        let body = big_message().encode_to_vec();
+        let credentials = crate::DeviceCredentials::new(
+            identity_keyfile::DeviceKeys::load(dir.path())
+                .expect("device keys")
+                .device,
+            principal.genesis().clone(),
+        );
+        let signer_clock: Arc<dyn Clock> = clock.clone();
+        let signer = crate::RequestSigner::new(credentials, signer_clock);
+        let header = crate::seal_request(
+            &signer,
+            &crate::audience_for("acme.v1.Inventory", "ListItems", SERVER),
+            "type.googleapis.com/acme.v1.Msg",
+            &body,
+        )
+        .expect("sealing")
+        .encode_to_vec();
+        assert!(
+            header.len() < 2048,
+            "a {}-byte body gives a {}-byte header",
+            body.len(),
+            header.len()
+        );
+    }
+    let reply = call_with(channel, LIST, big_message())
+        .await
+        .unwrap_or_else(|e| panic!("a 100 000-byte signed request: {e:?}"));
+    assert_eq!(reply.into_inner().text, "ok");
+    assert_eq!(
+        seen.recv_timeout(Duration::from_secs(5)).expect("handler"),
+        principal
+    );
+}
+
+/// A served principal and a plain channel to its server, with a request signer for its device.
+async fn served() -> (
+    Channel,
+    Arc<crate::RequestSigner>,
+    mpsc::Receiver<PrincipalId>,
+) {
+    let clock = FakeClock::new(T0);
+    let dir = TempIdentityDir::new(T0, 3600);
+    let keys = identity_keyfile::DeviceKeys::load(dir.path()).expect("device keys");
+    let devices = Arc::new(StaticDevices::new());
+    devices.trust(keys.principal_id.genesis(), &signing_public(&keys.device));
+    let dyn_clock: Arc<dyn Clock> = clock;
+    let (addr, seen) = serve(devices, dyn_clock.clone()).await;
+    let channel = endpoint(addr).connect().await.expect("connect");
+    let credentials =
+        crate::DeviceCredentials::new(keys.device, keys.principal_id.genesis().clone());
+    let signer = Arc::new(crate::RequestSigner::new(credentials, dyn_clock));
+    (channel, signer, seen)
+}
+
+#[tokio::test]
+async fn a_tampered_body_is_refused_end_to_end() {
+    use http_body_util::{BodyExt, Full};
+    use tower::Layer;
+    let (channel, signer, seen) = served().await;
+    // Between the signing layer and the wire: one byte of the message changes.
+    let tamper = tower::service_fn(move |req: http::Request<Body>| {
+        let channel = channel.clone();
+        async move {
+            let (parts, body) = req.into_parts();
+            let mut bytes = body.collect().await.expect("a body").to_bytes().to_vec();
+            *bytes.last_mut().expect("a message byte") ^= 1;
+            tower::ServiceExt::oneshot(
+                channel,
+                http::Request::from_parts(parts, Body::new(Full::new(bytes::Bytes::from(bytes)))),
+            )
+            .await
+        }
+    });
+    let client = sign_layer(signer, SERVER.into()).layer(tamper);
+    let e = call_with(client, LIST, big_message())
+        .await
+        .expect_err("a tampered body is refused");
+    assert_eq!(e.code(), tonic::Code::Unauthenticated, "{e:?}");
+    assert_eq!(error_code(&e), "identity.request_auth.verify");
+    assert!(seen.try_recv().is_err(), "the handler was not reached");
+}
+
+#[tokio::test]
+async fn a_header_carrying_a_body_is_refused_end_to_end() {
+    use prost::Message;
+    let (channel, signer, seen) = served().await;
+    let msg = Msg { text: "hi".into() };
+    let body = msg.encode_to_vec();
+    let mut signed = crate::seal_request(
+        &signer,
+        &crate::audience_for("acme.v1.Inventory", "ListItems", SERVER),
+        "type.googleapis.com/acme.v1.Msg",
+        &body,
+    )
+    .expect("sealing");
+    assert!(
+        signed.body.is_empty(),
+        "a sealed request leaves the body out"
+    );
+    // The old form: the body inside the header too. The signature still covers it.
+    signed.body = body;
+    let mut request = Request::new(msg);
+    request.metadata_mut().insert_bin(
+        crate::grpc::REQUEST_HEADER,
+        tonic::metadata::MetadataValue::from_bytes(&signed.encode_to_vec()),
+    );
+    let mut grpc = tonic::client::Grpc::new(channel);
+    grpc.ready().await.expect("ready");
+    let e = grpc
+        .unary(
+            request,
+            http::uri::PathAndQuery::from_static(LIST),
+            ProstCodec::<Msg, Msg>::default(),
+        )
+        .await
+        .expect_err("a header with a body is refused");
+    assert_eq!(e.code(), tonic::Code::Unauthenticated, "{e:?}");
+    assert_eq!(error_code(&e), "identity.request_auth.body_in_header");
+    assert!(seen.try_recv().is_err(), "the handler was not reached");
+}

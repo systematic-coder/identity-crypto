@@ -62,7 +62,7 @@ facts:
   - vectors/nonces.json
   - vectors/messages.json
 - id: trusted-devices-verifier-without-resolver
-  assertion: verify_signed_message_trusted_devices checks a SignedMessage against a caller-supplied author
+  assertion: verify_signed_message_trusted_devices checks a SignedMessage (its body named by a MessageBody) against a caller-supplied author
     genesis and device-key list with no Resolver, and does not read SelfRooted.device or run revocation
     or freeze checks.
   evidence:

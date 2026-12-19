@@ -46,6 +46,7 @@ fn round_trip_header_verifies_and_tampering_is_refused() {
         signed.audience, audience,
         "audience built from server id and path"
     );
+    assert!(signed.body.is_empty(), "the header leaves the body out");
 
     // Accepted by the auth core with the right audience, body type and body.
     let keys = identity_keyfile::DeviceKeys::load(dir.path()).expect("keys");
@@ -84,8 +85,9 @@ fn round_trip_header_verifies_and_tampering_is_refused() {
         identity_request_auth::ClockTolerance::default(),
         clock.now().seconds,
     );
-    assert!(
-        result.is_err(),
+    assert_eq!(
+        result.unwrap_err(),
+        identity_request_auth::AuthError::Verify(identity_crypto::Error::BadSignature),
         "an altered body must not verify against the signature"
     );
 

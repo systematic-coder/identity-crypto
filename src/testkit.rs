@@ -472,7 +472,7 @@ pub fn signed_message(
         body: vec![1, 2],
         signature: vec![],
     };
-    m.signature = session.sign(&signed_message_transcript(&m).unwrap());
+    m.signature = session.sign(&signed_message_transcript(&m, MessageBody::Carried).unwrap());
     m
 }
 

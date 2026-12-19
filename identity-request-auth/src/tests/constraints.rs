@@ -70,11 +70,12 @@ impl SignerVerifier for Counting {
     fn verify(
         &self,
         msg: &pb::SignedMessage,
+        body: &[u8],
         aud: &str,
         when: When,
     ) -> Result<VerifiedSigner, AuthError> {
         self.calls.set(self.calls.get() + 1);
-        self.inner.verify(msg, aud, when)
+        self.inner.verify(msg, body, aud, when)
     }
 }
 
@@ -102,7 +103,9 @@ fn c1_the_core_takes_a_full_chain_resolver_with_a_live_clock() {
     let f = Fleet::new();
     let resolver = f.resolver();
     let (session, chain) = owner_chain(&f, T0 - 10, T0 + 300);
-    let msg = signed_message(&session, chain, AUD, T0);
+    let mut msg = signed_message(&session, chain, AUD, T0);
+    // A request travels in the header form: its body [1, 2] goes beside it.
+    msg.body.clear();
     let mut cache = NonceCache::new(NonceCaps::default());
     let caller = open_signed_request(
         &msg,
@@ -265,11 +268,11 @@ fn c4_a_verification_failure_keeps_the_inner_error() {
     let r = rig();
     let mut cache = NonceCache::new(NonceCaps::default());
 
-    let mut altered = seal_request(&r.signer, AUD, BODY_TYPE, BODY).expect("sealing");
-    altered.body[0] ^= 1;
-    let body = altered.body.clone();
+    let sealed = seal_request(&r.signer, AUD, BODY_TYPE, BODY).expect("sealing");
+    let mut body = BODY.to_vec();
+    body[0] ^= 1;
     assert!(matches!(
-        open(&altered, &body, &r.set, &mut cache),
+        open(&sealed, &body, &r.set, &mut cache),
         Err(AuthError::Verify(identity_crypto::Error::BadSignature))
     ));
 
@@ -299,7 +302,8 @@ fn c4_the_request_that_arrived_must_be_the_request_that_was_signed() {
     let mut cache = NonceCache::new(NonceCaps::default());
     assert_eq!(
         open(&signed, b"\x0a\x03abd", &r.set, &mut cache),
-        Err(AuthError::BodyMismatch)
+        Err(AuthError::Verify(identity_crypto::Error::BadSignature)),
+        "the signature covers the hash of the bytes that arrived"
     );
     assert!(cache.is_empty());
 }
@@ -308,7 +312,10 @@ fn c4_the_request_that_arrived_must_be_the_request_that_was_signed() {
 
 fn resolver_message(f: &Fleet, issued_at: i64) -> pb::SignedMessage {
     let (session, chain) = owner_chain(f, T0 - 10, T0 + 300);
-    signed_message(&session, chain, AUD, issued_at)
+    // The header form: the body (RESOLVER_BODY) travels beside the message.
+    let mut msg = signed_message(&session, chain, AUD, issued_at);
+    msg.body.clear();
+    msg
 }
 
 const RESOLVER_BODY_TYPE: &str = "type.googleapis.com/test.v1.Body";
@@ -320,7 +327,7 @@ fn c5_the_resolver_form_returns_its_chain() {
     let resolver = f.resolver();
     let msg = resolver_message(&f, T0);
     let who = resolver
-        .verify(&msg, AUD, When::Live { now: T0 })
+        .verify(&msg, RESOLVER_BODY, AUD, When::Live { now: T0 })
         .expect("a chain the resolver trusts");
     let chain = who.chain.expect("the resolver verified a chain");
     assert_eq!(chain.kind(), PrincipalKind::Human);
@@ -359,7 +366,7 @@ fn c5_the_trusted_device_set_form_has_no_chain() {
     let signed = seal_request(&r.signer, AUD, BODY_TYPE, BODY).expect("sealing");
     let who = r
         .set
-        .verify(&signed, AUD, When::Live { now: T0 })
+        .verify(&signed, BODY, AUD, When::Live { now: T0 })
         .expect("verifies");
     assert!(who.chain.is_none(), "a device set never builds a chain");
     let mut cache = NonceCache::new(NonceCaps::default());
@@ -421,17 +428,17 @@ fn c6_with_no_limit_an_8_mib_body_passes_the_core() {
 fn c6_the_frame_that_is_its_own_signed_body_over_4_mib_is_not_refused() {
     // The structmux case: the received bytes are the signed bytes (a frame, an
     // envelope or a response), larger than 4 MiB. With no limit given nothing
-    // refuses on size, and the body cannot mismatch because it is the same value.
+    // refuses on size, and the signature covers the hash of those same bytes.
     let r = rig();
     let body = vec![5u8; MAX_BODY_BYTES + 1];
     let signed = seal_request(&r.signer, AUD, BODY_TYPE, &body).expect("sealing");
-    assert_eq!(signed.body, body);
+    assert!(signed.body.is_empty(), "the header leaves the body out");
     let mut cache = NonceCache::new(NonceCaps::default());
     let caller = open_signed_request(
         &signed,
         AUD,
         BODY_TYPE,
-        &signed.body,
+        &body,
         None,
         &r.set,
         &mut cache,

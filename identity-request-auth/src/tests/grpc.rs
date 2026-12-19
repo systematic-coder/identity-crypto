@@ -1,6 +1,6 @@
 //! The tonic layer, from the spec's Tests section: an allow-listed method passes
-//! unsigned; a signed request reaches the handler with its caller; a body that
-//! differs from the signed body is refused. Built with `--features tonic`.
+//! unsigned; a signed request reaches the handler with its caller; a body whose
+//! hash differs from the signed hash is refused. Built with `--features tonic`.
 
 use crate::grpc::TrustedDevices;
 use crate::grpc::{MethodKind, RequestAuthLayer, SignRequests, Verifier, REQUEST_HEADER};
@@ -328,6 +328,7 @@ fn a_body_that_differs_from_the_signed_body_is_refused() {
         Some("16"),
         "one byte differs: refused"
     );
+    assert_eq!(error_code(&resp), "identity.request_auth.verify");
     assert!(s.seen.lock().unwrap().is_none());
 }
 
@@ -481,10 +482,27 @@ fn the_client_attaches_the_header_and_signs_the_message_without_its_frame() {
             .expect("valid binary metadata"),
     )
     .expect("a SignedMessage");
-    assert_eq!(
-        signed.body, MESSAGE,
-        "the signature covers the message, not the 5-byte frame"
-    );
+    assert!(signed.body.is_empty(), "the header leaves the body out");
+    identity_crypto::verify_p256(
+        &PublicKey::try_from(
+            match signed.signer.as_ref().and_then(|c| c.chain.as_ref()) {
+                Some(pb::signer_chain::Chain::SelfRooted(r)) => r
+                    .session
+                    .as_ref()
+                    .and_then(|c| c.session.as_ref())
+                    .expect("a session key"),
+                other => panic!("a self-rooted chain, got {other:?}"),
+            },
+        )
+        .expect("a key"),
+        &identity_crypto::transcripts::signed_message_transcript(
+            &signed,
+            identity_crypto::MessageBody::Detached(MESSAGE),
+        )
+        .expect("a transcript"),
+        &signed.signature,
+    )
+    .expect("the signature covers the message, not the 5-byte frame");
     assert_eq!(signed.body_type, BODY_TYPE);
     assert_eq!(
         signed.audience,

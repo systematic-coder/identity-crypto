@@ -230,7 +230,7 @@ fn signed_message_binds_every_field_and_present_empty_differs_from_absent() {
     assert_binds(
         "signed_message",
         base.clone(),
-        signed_message_transcript,
+        |m: &pb::SignedMessage| signed_message_transcript(m, MessageBody::Carried),
         vec![
             (
                 "principal",
@@ -256,8 +256,8 @@ fn signed_message_binds_every_field_and_present_empty_differs_from_absent() {
     let mut replying = base.clone();
     replying.in_reply_to_nonce = Some(vec![0; 16]);
     assert_ne!(
-        signed_message_transcript(&base).unwrap(),
-        signed_message_transcript(&replying).unwrap()
+        signed_message_transcript(&base, MessageBody::Carried).unwrap(),
+        signed_message_transcript(&replying, MessageBody::Carried).unwrap()
     );
 }
 

@@ -16,7 +16,7 @@ pub const KEY_DELEGATION_TAG: &str = "identitycrypto.key-delegation.v1";
 pub const KEY_REVOCATION_TAG: &str = "identitycrypto.key-revocation.v1";
 pub const ROOT_ROTATION_TAG: &str = "identitycrypto.root-rotation.v1";
 pub const SESSION_DELEGATION_TAG: &str = "identitycrypto.session-delegation.v1";
-pub const SIGNED_MESSAGE_TAG: &str = "identitycrypto.signed-message.v1";
+pub const SIGNED_MESSAGE_TAG: &str = "identitycrypto.signed-message.v2";
 pub const SIGNED_DOCUMENT_TAG: &str = "identitycrypto.signed-document.v1";
 pub const APPROVAL_TAG: &str = "identitycrypto.approval.v1";
 pub const PEER_REVOCATION_TAG: &str = "identitycrypto.peer-revocation.v1";
@@ -340,8 +340,47 @@ fn encode_cert_body(e: &mut Enc, c: &pb::DelegationCert) -> Result<()> {
     Ok(())
 }
 
-pub fn signed_message_transcript(m: &pb::SignedMessage) -> Result<Vec<u8>> {
+/// Where a `SignedMessage`'s body is, and so which bytes its signature covers the hash of.
+/// This is the only place that decides it; signers and verifiers both read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageBody<'a> {
+    /// The body travels in the message's own `body` field: a message-attestation message, the
+    /// messages of a `Delivery`.
+    Carried,
+    /// The body travels beside the message, as a request's gRPC frame does; the message's
+    /// `body` field must be empty.
+    Detached(&'a [u8]),
+}
+
+impl<'a> MessageBody<'a> {
+    /// The body bytes of `m` under this form. `Detached` refuses a message whose own `body`
+    /// is not empty: `InvalidField { field: "body", .. }`.
+    pub fn bytes<'m>(self, m: &'m pb::SignedMessage) -> Result<&'m [u8]>
+    where
+        'a: 'm,
+    {
+        match self {
+            MessageBody::Carried => Ok(&m.body),
+            MessageBody::Detached(_) if !m.body.is_empty() => Err(Error::InvalidField {
+                field: "body",
+                reason: "must be empty when the body is detached",
+            }),
+            MessageBody::Detached(b) => Ok(b),
+        }
+    }
+}
+
+/// ```text
+/// signed-message.v2 := tag ‖ PRINCIPAL(session.principal_genesis) ‖ KEY(session.session)
+///                      ‖ len(audience) ‖ nonce[16] ‖ issued_at i64 ‖ opt(in_reply_to_nonce[16])
+///                      ‖ len(body_type) ‖ sha256(body)[32]
+/// ```
+///
+/// The body enters only as its SHA-256 (32 raw bytes, no length), so the transcript has the
+/// same size for any body. `body` says which bytes are the body ([`MessageBody`]).
+pub fn signed_message_transcript(m: &pb::SignedMessage, body: MessageBody<'_>) -> Result<Vec<u8>> {
     use pb::signer_chain::Chain;
+    use sha2::{Digest, Sha256};
     let chain = m
         .signer
         .as_ref()
@@ -394,7 +433,7 @@ pub fn signed_message_transcript(m: &pb::SignedMessage) -> Result<Vec<u8>> {
         None => e.absent(),
     }
     e.var(m.body_type.as_bytes())?;
-    e.var(&m.body)?;
+    e.fixed("body_sha256", &Sha256::digest(body.bytes(m)?), 32)?;
     Ok(e.finish())
 }
 
@@ -419,7 +458,7 @@ pub fn hosted_session_transcript(c: &pb::DelegationCert) -> Result<Vec<u8>> {
 ///                ‖ sequence u64 ‖ attested_at.seconds i64 ‖ attested_at.nanos i32
 ///                ‖ u32 count ‖ ENTRY…
 ///                ‖ u32 count ‖ NAME…
-/// ENTRY  := len(signed-message.v1 bytes of messages[i]) ‖ len(messages[i].signature) ‖ TARGETS(via[i])
+/// ENTRY  := len(signed-message.v2 bytes of messages[i], body carried) ‖ len(messages[i].signature) ‖ TARGETS(via[i])
 /// TARGETS:= u32 count ‖ TARGET…
 /// TARGET := kind u8 (1 room_id, 2 recipient_id) ‖ len(value)
 /// NAME   := len(principal_id) ‖ len(name)
@@ -429,9 +468,10 @@ pub fn hosted_session_transcript(c: &pb::DelegationCert) -> Result<Vec<u8>> {
 /// `principal_id` bytes (so unique), each `principal_id` canonical and each name non-empty. The
 /// name's syntax is the verifier's rule, not the transcript's.
 ///
-/// The deliverer signs each message's `signed-message.v1` bytes and its signature, not the
+/// The deliverer signs each message's `signed-message.v2` bytes and its signature, not the
 /// signer-chain bytes: that transcript already fixes the author's genesis, session key, audience
-/// and body. The delegation's own signature and window are not transcript concerns.
+/// and body hash. The delegation's own signature and window are not transcript concerns. Each
+/// embedded transcript carries its own tag, so the delivery tag does not change with it.
 pub fn delivery_transcript(d: &pb::Delivery) -> Result<Vec<u8>> {
     let signer = d
         .signer_device
@@ -479,7 +519,7 @@ pub fn delivery_transcript(d: &pb::Delivery) -> Result<Vec<u8>> {
     e.i32(at.nanos);
     e.u32("messages", d.messages.len())?;
     for (m, via) in d.messages.iter().zip(&d.via) {
-        e.var(&signed_message_transcript(m)?)?;
+        e.var(&signed_message_transcript(m, MessageBody::Carried)?)?;
         e.var(&m.signature)?;
         e.u32("via", via.targets.len())?;
         for t in &via.targets {
@@ -712,7 +752,10 @@ mod tests {
     fn tags_are_distinct_and_prefix_free() {
         for (i, a) in ALL_TAGS.iter().enumerate() {
             assert!(
-                a.starts_with("identitycrypto.") && (a.ends_with(".v1") || *a == DELIVERY_TAG),
+                a.starts_with("identitycrypto.")
+                    && a.rsplit_once(".v").is_some_and(
+                        |(_, v)| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())
+                    ),
                 "{a}"
             );
             for (j, b) in ALL_TAGS.iter().enumerate() {
@@ -1077,7 +1120,7 @@ mod tests {
         let key = |p: &Option<pb::PublicKey>| {
             key_bytes(&PublicKey::try_from(p.as_ref().unwrap()).unwrap())
         };
-        let mut want = b"identitycrypto.signed-message.v1\0".to_vec();
+        let mut want = b"identitycrypto.signed-message.v2\0".to_vec();
         want.extend(key(&cert.principal_genesis));
         want.extend(key(&cert.session));
         want.extend((m.audience.len() as u32).to_be_bytes());
@@ -1088,8 +1131,51 @@ mod tests {
         want.extend([6; 16]);
         want.extend((m.body_type.len() as u32).to_be_bytes());
         want.extend(m.body_type.as_bytes());
-        want.extend([0, 0, 0, 3, 1, 2, 3]);
-        assert_eq!(signed_message_transcript(&m).unwrap(), want);
+        // The body enters as its SHA-256: 32 raw bytes, no length.
+        assert_eq!(m.body, [1, 2, 3]);
+        want.extend(
+            hex::decode("039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81")
+                .unwrap(),
+        );
+        assert_eq!(
+            signed_message_transcript(&m, MessageBody::Carried).unwrap(),
+            want
+        );
+    }
+
+    #[test]
+    fn a_detached_body_hashes_the_same_as_a_carried_one() {
+        let carried = message();
+        let mut detached = carried.clone();
+        let body = std::mem::take(&mut detached.body);
+        assert_eq!(
+            signed_message_transcript(&detached, MessageBody::Detached(&body)).unwrap(),
+            signed_message_transcript(&carried, MessageBody::Carried).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_detached_form_refuses_a_message_that_carries_a_body() {
+        let m = message();
+        assert_eq!(
+            signed_message_transcript(&m, MessageBody::Detached(&m.body.clone())),
+            Err(Error::InvalidField {
+                field: "body",
+                reason: "must be empty when the body is detached",
+            })
+        );
+    }
+
+    #[test]
+    fn the_transcript_size_does_not_grow_with_the_body() {
+        let mut small = message();
+        small.body = vec![1];
+        let mut big = message();
+        big.body = vec![1; 1 << 20];
+        let small = signed_message_transcript(&small, MessageBody::Carried).unwrap();
+        let big = signed_message_transcript(&big, MessageBody::Carried).unwrap();
+        assert_eq!(small.len(), big.len());
+        assert_ne!(small, big);
     }
 
     #[test]
@@ -1097,13 +1183,13 @@ mod tests {
         let mut m = message();
         m.signer = None;
         assert_eq!(
-            signed_message_transcript(&m),
+            signed_message_transcript(&m, MessageBody::Carried),
             Err(Error::MissingField("signer"))
         );
         let mut m = message();
         m.signer = Some(pb::SignerChain { chain: None });
         assert_eq!(
-            signed_message_transcript(&m),
+            signed_message_transcript(&m, MessageBody::Carried),
             Err(Error::MissingField("signer.chain"))
         );
         let mut m = message();
@@ -1114,7 +1200,7 @@ mod tests {
             })),
         });
         assert_eq!(
-            signed_message_transcript(&m),
+            signed_message_transcript(&m, MessageBody::Carried),
             Err(Error::MissingField("signer.host_vouched.session"))
         );
         let mut m = message();
@@ -1124,11 +1210,11 @@ mod tests {
                 session: Some(cert1()),
             })),
         });
-        assert!(signed_message_transcript(&m).is_ok());
+        assert!(signed_message_transcript(&m, MessageBody::Carried).is_ok());
         let mut m = message();
         m.nonce = vec![5; 15];
         assert_eq!(
-            signed_message_transcript(&m),
+            signed_message_transcript(&m, MessageBody::Carried),
             Err(Error::BadLength {
                 field: "nonce",
                 expected: 16,
@@ -1138,7 +1224,7 @@ mod tests {
         let mut m = message();
         m.in_reply_to_nonce = Some(vec![]);
         assert_eq!(
-            signed_message_transcript(&m),
+            signed_message_transcript(&m, MessageBody::Carried),
             Err(Error::BadLength {
                 field: "in_reply_to_nonce",
                 expected: 16,
@@ -1148,7 +1234,7 @@ mod tests {
         let mut m = message();
         m.audience.clear();
         assert_eq!(
-            signed_message_transcript(&m),
+            signed_message_transcript(&m, MessageBody::Carried),
             Err(Error::InvalidField {
                 field: "audience",
                 reason: "empty"
@@ -1157,7 +1243,7 @@ mod tests {
         let mut m = message();
         m.body_type.clear();
         assert_eq!(
-            signed_message_transcript(&m),
+            signed_message_transcript(&m, MessageBody::Carried),
             Err(Error::InvalidField {
                 field: "body_type",
                 reason: "empty"
@@ -2035,7 +2121,7 @@ mod tests {
         let prefix = empty.len() - 8;
         let got = delivery_transcript(&d).unwrap();
         assert_eq!(&got[..prefix], &empty[..prefix]);
-        let st = signed_message_transcript(&m).unwrap();
+        let st = signed_message_transcript(&m, MessageBody::Carried).unwrap();
         let mut want = vec![0, 0, 0, 1];
         want.extend((st.len() as u32).to_be_bytes());
         want.extend(&st);

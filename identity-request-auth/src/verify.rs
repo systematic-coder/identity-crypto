@@ -1,8 +1,8 @@
 use crate::nonce::Insert;
 use crate::{AuthError, ClockTolerance, NonceCache};
 use identity_crypto::{
-    pb, verify_signed_message, verify_signed_message_trusted_devices, AuthorDevices, PrincipalId,
-    PublicKey, Resolver, VerifiedChain, When,
+    pb, verify_signed_message, verify_signed_message_trusted_devices, AuthorDevices, MessageBody,
+    PrincipalId, PublicKey, Resolver, VerifiedChain, When,
 };
 
 /// 4 MiB: the tonic layer's default body limit, in bytes. The core applies no
@@ -87,8 +87,10 @@ pub struct VerifiedSigner {
     pub chain: Option<VerifiedChain>,
 }
 
-/// Judges who signed a message: the signature, the signer's chain, the audience
-/// and identity-crypto's 30 s window (`when`). Synchronous, with no `Send`,
+/// Judges who signed a request: the signature over the SHA-256 of
+/// `received_body` (the body travels beside the message, so `msg.body` must be
+/// empty: `MessageBody::Detached`), the signer's chain, the audience and
+/// identity-crypto's 30 s window (`when`). Synchronous, with no `Send`,
 /// `Sync` or lock requirement, so a transport that has its own way of waiting
 /// (or none) can use it as it is.
 ///
@@ -99,6 +101,7 @@ pub trait SignerVerifier {
     fn verify(
         &self,
         msg: &pb::SignedMessage,
+        received_body: &[u8],
         expected_audience: &str,
         when: When,
     ) -> Result<VerifiedSigner, AuthError>;
@@ -108,11 +111,18 @@ impl SignerVerifier for Resolver {
     fn verify(
         &self,
         msg: &pb::SignedMessage,
+        received_body: &[u8],
         expected_audience: &str,
         when: When,
     ) -> Result<VerifiedSigner, AuthError> {
-        let checked =
-            verify_signed_message(msg, expected_audience, self, when).map_err(AuthError::Verify)?;
+        let checked = verify_signed_message(
+            msg,
+            MessageBody::Detached(received_body),
+            expected_audience,
+            self,
+            when,
+        )
+        .map_err(AuthError::Verify)?;
         let chain = checked.chain();
         Ok(VerifiedSigner {
             principal: chain.principal().clone(),
@@ -130,10 +140,11 @@ impl<V: SignerVerifier + ?Sized> SignerVerifier for &V {
     fn verify(
         &self,
         msg: &pb::SignedMessage,
+        received_body: &[u8],
         expected_audience: &str,
         when: When,
     ) -> Result<VerifiedSigner, AuthError> {
-        (**self).verify(msg, expected_audience, when)
+        (**self).verify(msg, received_body, expected_audience, when)
     }
 }
 
@@ -141,11 +152,12 @@ impl<V: SignerVerifier> SignerVerifier for Option<V> {
     fn verify(
         &self,
         msg: &pb::SignedMessage,
+        received_body: &[u8],
         expected_audience: &str,
         when: When,
     ) -> Result<VerifiedSigner, AuthError> {
         match self {
-            Some(inner) => inner.verify(msg, expected_audience, when),
+            Some(inner) => inner.verify(msg, received_body, expected_audience, when),
             None => Err(AuthError::NotSetUp),
         }
     }
@@ -172,11 +184,13 @@ impl SignerVerifier for TrustedDeviceSet {
     fn verify(
         &self,
         msg: &pb::SignedMessage,
+        received_body: &[u8],
         expected_audience: &str,
         when: When,
     ) -> Result<VerifiedSigner, AuthError> {
         let checked = verify_signed_message_trusted_devices(
             msg,
+            MessageBody::Detached(received_body),
             expected_audience,
             AuthorDevices {
                 author_genesis: &self.author_genesis,
@@ -226,7 +240,9 @@ pub fn claimed_genesis(signed: &pb::SignedMessage) -> Result<PublicKey, AuthErro
 
 /// The checks that need no key and no state, in this order: the body is within
 /// `max_body` bytes (`None`: no size check; this crate applies no limit of its
-/// own, and [`MAX_BODY_BYTES`] is only the tonic layer's default); the audience and the body type equal the expected
+/// own, and [`MAX_BODY_BYTES`] is only the tonic layer's default); the header
+/// carries no body ([`AuthError::BodyInHeader`]; identity-crypto's
+/// `MessageBody::Detached` rule); the audience and the body type equal the expected
 /// strings (compared for equality, never parsed); the signature is not empty;
 /// the nonce is 16 bytes. Each has its own [`AuthError`].
 pub fn precheck_request(
@@ -244,6 +260,9 @@ pub fn precheck_request(
             });
         }
     }
+    MessageBody::Detached(received_body)
+        .bytes(signed)
+        .map_err(|_| AuthError::BodyInHeader)?;
     if signed.audience != expected_audience {
         return Err(AuthError::Audience);
     }
@@ -309,8 +328,9 @@ impl Checked {
 
 /// [`precheck_request`], then the signer check under `When::Live { now }`
 /// (identity-crypto's 30 s window), then this verifier's `tolerance` on
-/// `issued_at`, then that the request that arrived is the request that was
-/// signed. Everything but the replay cache: [`Checked::accept`] does that.
+/// `issued_at`. The signature covers the SHA-256 of `received_body`, so a
+/// request whose bytes changed fails the signer check. Everything but the
+/// replay cache: [`Checked::accept`] does that.
 #[allow(clippy::too_many_arguments)] // the wire fields and the verifier's settings, one per argument
 pub fn check_request<V: SignerVerifier + ?Sized>(
     signed: &pb::SignedMessage,
@@ -329,12 +349,9 @@ pub fn check_request<V: SignerVerifier + ?Sized>(
         received_body,
         max_body,
     )?;
-    let who = signers.verify(signed, expected_audience, When::Live { now })?;
+    let who = signers.verify(signed, received_body, expected_audience, When::Live { now })?;
     if (now - who.issued_at).abs() > tolerance.seconds() {
         return Err(AuthError::Skew);
-    }
-    if signed.body != received_body {
-        return Err(AuthError::BodyMismatch);
     }
     Ok(Checked {
         caller: VerifiedCaller {

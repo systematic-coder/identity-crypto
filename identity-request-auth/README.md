@@ -1,9 +1,12 @@
 # identity-request-auth
 
-Version 0.2.0. Per-request signing and verification over `identity-crypto`. Each
-request carries one `SignedMessage` (`signed-message.v1`), signed by a
+Version 0.3.0. Per-request signing and verification over `identity-crypto`. Each
+request carries one `SignedMessage` (`signed-message.v2`), signed by a
 short-lived session key. The signature covers the audience (`"<service>:<method>@<server id>"`),
-the body type, the exact request bytes and a 16-byte nonce. A replay cache
+the body type, the SHA-256 of the exact request bytes and a 16-byte nonce. The
+message goes in the header without its body (`body` is empty; a header that
+carries one is refused with `BodyInHeader`): the body is the request itself, so
+the header stays small for any body size. A replay cache
 refuses a nonce seen twice inside the skew window.
 
 Three feature sets:
@@ -42,10 +45,11 @@ core with its own tests unchanged. These hold, and each has a test in
   strings, compared for equality only: never formatted, parsed or constrained.
   (`audience_for` is a convenience for the gRPC layer; the core does not call it.)
 * **C4. Distinguishable errors.** The cheap checks run before any chain work, each
-  with its own `AuthError`, in this order: `Audience`, `BodyType`, `EmptySignature`,
-  `NonceLength`; then the signer check (`NotSetUp` for `None`, `Verify(inner)` with
-  the identity-crypto error kept, `UnknownAuthor`); then the tolerance (`Skew`),
-  then `BodyMismatch` (the request that arrived is not the one that was signed).
+  with its own `AuthError`, in this order: `BodyTooLarge`, `BodyInHeader`, `Audience`,
+  `BodyType`, `EmptySignature`, `NonceLength`; then the signer check (`NotSetUp` for
+  `None`, `Verify(inner)` with the identity-crypto error kept, `UnknownAuthor`);
+  then the tolerance (`Skew`). A request whose bytes differ from the signed ones
+  fails the signer check: `Verify(BadSignature)`.
 * **C5. The chain, when there is one.** `VerifiedSigner` has `chain:
   Option<VerifiedChain>`, and `VerifiedCaller::chain()` returns it. It is `Some`
   when a `Resolver` verified the request (the chain from `verify_signed_message`:
@@ -146,7 +150,7 @@ maps each one through `coded_error::grpc::to_status` (source
 | `EmptySignature` | `empty_signature` | Logical | `UNAUTHENTICATED` |
 | `NotSetUp` | `not_set_up` | Infrastructure | `UNAUTHENTICATED` |
 | `NonceLength` | `nonce_length` | Logical | `UNAUTHENTICATED` |
-| `BodyMismatch` | `body_mismatch` | Logical | `UNAUTHENTICATED` |
+| `BodyInHeader` | `body_in_header` | Logical | `UNAUTHENTICATED` |
 | `BodyTooLarge` | `body_too_large` | Logical | `RESOURCE_EXHAUSTED` |
 | `Tolerance` | `tolerance` | Infrastructure | `UNAUTHENTICATED` |
 | `Skew` | `skew` | Logical | `UNAUTHENTICATED` |

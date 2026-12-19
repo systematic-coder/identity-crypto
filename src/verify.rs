@@ -7,7 +7,7 @@ use crate::registry::{AllowedHost, VerifiedEntry};
 use crate::transcripts::{approval_transcript, peer_revocation_transcript};
 use crate::transcripts::{
     hosted_session_transcript, key_delegation_transcript, session_delegation_transcript,
-    signed_message_transcript,
+    signed_message_transcript, MessageBody,
 };
 use crate::VerifiedPeerRevocation;
 use crate::{pb, verify_p256, Error, PrincipalId, PrincipalKind, PublicKey, Resolver, Result};
@@ -555,6 +555,7 @@ impl VerifiedMessage {
 /// The order is fixed here so both entry points report the same error.
 fn check_message_under_session(
     msg: &pb::SignedMessage,
+    body: MessageBody<'_>,
     expected_audience: &str,
     session_key: &PublicKey,
     when: When,
@@ -564,14 +565,17 @@ fn check_message_under_session(
     }
     verify_p256(
         session_key,
-        &signed_message_transcript(msg)?,
+        &signed_message_transcript(msg, body)?,
         &msg.signature,
     )?;
     when.check_skew(msg.issued_at_unix_seconds)
 }
 
+/// Verifies `msg` against the registry. `body` says where its body is ([`MessageBody`]): the
+/// signature covers that body's SHA-256, and [`VerifiedMessage::body`] returns those bytes.
 pub fn verify_signed_message(
     msg: &pb::SignedMessage,
+    body: MessageBody<'_>,
     expected_audience: &str,
     r: &Resolver,
     when: When,
@@ -584,14 +588,14 @@ pub fn verify_signed_message(
         r,
         when,
     )?;
-    check_message_under_session(msg, expected_audience, chain.session_key(), when)?;
+    check_message_under_session(msg, body, expected_audience, chain.session_key(), when)?;
     Ok(VerifiedMessage {
         chain,
         nonce: msg.nonce.clone(),
         issued_at: msg.issued_at_unix_seconds,
         in_reply_to_nonce: msg.in_reply_to_nonce.clone(),
         body_type: msg.body_type.clone(),
-        body: msg.body.clone(),
+        body: body.bytes(msg)?.to_vec(),
     })
 }
 
@@ -721,7 +725,7 @@ pub fn verify_carried_message(
     }
     verify_p256(
         &session_key,
-        &signed_message_transcript(msg)?,
+        &signed_message_transcript(msg, MessageBody::Carried)?,
         &msg.signature,
     )?;
     Ok(CarriedMessage {
@@ -818,7 +822,8 @@ impl VerifiedTrustedMessage {
 /// cert's `principal_genesis` is `author.author_genesis`; the cert's device
 /// is in `author.devices` (else `NotBound`); the cert signature and window,
 /// via `check_cert`; the audience; the message signature under the cert's
-/// session key; for `When::Live`, the 30 s window on `issued_at`.
+/// session key over the SHA-256 of the body `body` names ([`MessageBody`]); for
+/// `When::Live`, the 30 s window on `issued_at`.
 ///
 /// It does NOT read `SelfRooted.device` (the root-to-device delegation) and
 /// does no revocation or freeze checks. Removing a device from `devices` is
@@ -826,6 +831,7 @@ impl VerifiedTrustedMessage {
 /// full verifier, `issued_at` is not tied to the cert window.
 pub fn verify_signed_message_trusted_devices(
     msg: &pb::SignedMessage,
+    body: MessageBody<'_>,
     expected_audience: &str,
     author: AuthorDevices<'_>,
     when: When,
@@ -864,7 +870,7 @@ pub fn verify_signed_message_trusted_devices(
         return Err(Error::NotBound);
     }
     let (session_key, session_not_after) = check_cert(cert, &device, when.at())?;
-    check_message_under_session(msg, expected_audience, &session_key, when)?;
+    check_message_under_session(msg, body, expected_audience, &session_key, when)?;
     Ok(VerifiedTrustedMessage {
         author_genesis: author.author_genesis.clone(),
         device,
@@ -874,7 +880,7 @@ pub fn verify_signed_message_trusted_devices(
         issued_at: msg.issued_at_unix_seconds,
         in_reply_to_nonce: msg.in_reply_to_nonce.clone(),
         body_type: msg.body_type.clone(),
-        body: msg.body.clone(),
+        body: body.bytes(msg)?.to_vec(),
     })
 }
 
@@ -1729,7 +1735,7 @@ mod tests {
             T0 + 3600,
         );
         let m = signed_message(&s, c, AUD, T0 + 60);
-        let v = verify_signed_message(&m, AUD, &f.resolver(), LIVE).unwrap();
+        let v = verify_signed_message(&m, MessageBody::Carried, AUD, &f.resolver(), LIVE).unwrap();
         assert_eq!(v.chain().principal(), &agent.id());
     }
 
@@ -1739,35 +1745,38 @@ mod tests {
         let r = f.resolver();
         let (s, c) = owner_chain(&f, T0, T0 + 3600);
         let m = signed_message(&s, c, AUD, T0 + 60);
-        let v = verify_signed_message(&m, AUD, &r, LIVE).unwrap();
+        let v = verify_signed_message(&m, MessageBody::Carried, AUD, &r, LIVE).unwrap();
         assert_eq!(
             (v.body(), v.nonce(), v.chain().principal()),
             (&[1u8, 2][..], &[7u8; 16][..], &f.owner.id())
         );
         assert_eq!(
-            verify_signed_message(&m, "structmux:other", &r, LIVE).unwrap_err(),
+            verify_signed_message(&m, MessageBody::Carried, "structmux:other", &r, LIVE)
+                .unwrap_err(),
             Error::WrongAudience
         );
         let mut tampered = m.clone();
         tampered.body.push(3);
         assert_eq!(
-            verify_signed_message(&tampered, AUD, &r, LIVE).unwrap_err(),
+            verify_signed_message(&tampered, MessageBody::Carried, AUD, &r, LIVE).unwrap_err(),
             Error::BadSignature
         );
         let mut empty = m.clone();
         empty.signature.clear();
         assert_eq!(
-            verify_signed_message(&empty, AUD, &r, LIVE).unwrap_err(),
+            verify_signed_message(&empty, MessageBody::Carried, AUD, &r, LIVE).unwrap_err(),
             Error::EmptySignature
         );
         // skew only when live
         let (s, c) = owner_chain(&f, T0, T0 + 3600);
         let late = signed_message(&s, c, AUD, T0 + 60 + 31);
         assert_eq!(
-            verify_signed_message(&late, AUD, &r, LIVE).unwrap_err(),
+            verify_signed_message(&late, MessageBody::Carried, AUD, &r, LIVE).unwrap_err(),
             Error::Skew
         );
-        assert!(verify_signed_message(&late, AUD, &r, accepted(T0 + 60)).is_ok());
+        assert!(
+            verify_signed_message(&late, MessageBody::Carried, AUD, &r, accepted(T0 + 60)).is_ok()
+        );
     }
 
     const DIGEST: [u8; 32] = [9; 32];
@@ -2151,6 +2160,7 @@ mod tests {
     ) -> Result<VerifiedTrustedMessage> {
         verify_signed_message_trusted_devices(
             msg,
+            MessageBody::Carried,
             AUD,
             AuthorDevices {
                 author_genesis: author,
@@ -2446,7 +2456,7 @@ mod tests {
         let v = trusted(&msg, &f.owner.genesis(), &[f.laptop.public()], at).unwrap();
         assert_eq!(v.issued_at(), T0 - 10_000);
         assert_eq!(
-            verify_signed_message(&msg, AUD, &r, at)
+            verify_signed_message(&msg, MessageBody::Carried, AUD, &r, at)
                 .unwrap()
                 .issued_at(),
             T0 - 10_000
@@ -2463,9 +2473,10 @@ mod tests {
         let owner = f.owner.genesis();
         let devices = [f.laptop.public()];
         let both = |m: &pb::SignedMessage, aud: &str, when: When| {
-            let full = verify_signed_message(m, aud, &r, when).map(|_| ());
+            let full = verify_signed_message(m, MessageBody::Carried, aud, &r, when).map(|_| ());
             let trusted_side = verify_signed_message_trusted_devices(
                 m,
+                MessageBody::Carried,
                 aud,
                 AuthorDevices {
                     author_genesis: &owner,
@@ -2480,8 +2491,10 @@ mod tests {
         assert_eq!(both(&valid, AUD, LIVE), (Ok(()), Ok(())));
 
         let mut wrong_session = valid.clone();
-        wrong_session.signature = TestKey::new()
-            .sign(&crate::transcripts::signed_message_transcript(&wrong_session).unwrap());
+        wrong_session.signature = TestKey::new().sign(
+            &crate::transcripts::signed_message_transcript(&wrong_session, MessageBody::Carried)
+                .unwrap(),
+        );
         let (_, skewed) = minted(&f, T0, T0 + 3600, T0 + 91, Some(f.laptop_deleg.clone()));
         let (_, not_yet) = minted(
             &f,
@@ -2584,6 +2597,7 @@ mod tests {
         let (_, msg) = minted(&f, T0, T0 + 3600, T0 + 60, None);
         let r = verify_signed_message_trusted_devices(
             &msg,
+            MessageBody::Carried,
             "structmux:other",
             AuthorDevices {
                 author_genesis: &f.owner.genesis(),
@@ -2609,8 +2623,9 @@ mod tests {
     fn message_signed_by_a_different_session_key_is_rejected() {
         let f = Fleet::new();
         let (_, mut msg) = minted(&f, T0, T0 + 3600, T0 + 60, None);
-        msg.signature =
-            TestKey::new().sign(&crate::transcripts::signed_message_transcript(&msg).unwrap());
+        msg.signature = TestKey::new().sign(
+            &crate::transcripts::signed_message_transcript(&msg, MessageBody::Carried).unwrap(),
+        );
         assert_eq!(
             trusted(&msg, &f.owner.genesis(), &[f.laptop.public()], LIVE).unwrap_err(),
             Error::BadSignature

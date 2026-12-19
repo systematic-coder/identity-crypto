@@ -28,12 +28,20 @@ member (0.2.0) signs and verifies one request at a time over this crate.
   caller's.
 - **`SessionCredential::sign_message(device_delegation, audience, nonce,
   issued_at, in_reply_to_nonce, body_type, body)`** builds a `SelfRooted`
-  `SignedMessage` and signs `signed-message.v1` with the session key. Pass
+  `SignedMessage` and signs `signed-message.v2` with the session key. Pass
   `device_delegation: None` only in step 1, before a root exists to delegate
   the device.
 - **`message_nonce(message_id)`** gives 16 bytes: the first half of SHA-256
   over the message id.
-- **`verify_signed_message_trusted_devices(msg, audience, AuthorDevices {
+- **`signed-message.v2`** covers the SHA-256 of the body, never the body bytes,
+  so the transcript has one size for any body. **`MessageBody`** says which
+  bytes are the body, and is the only place that decides it: `Carried` is the
+  message's own `body` field (message-attestation messages, the messages of a
+  `Delivery`); `Detached(bytes)` is a body that travels beside the message (a
+  request's gRPC frame), and then the message's `body` must be empty, or the
+  transcript is refused (`InvalidField { field: "body" }`). The verified
+  result's `body()` is the bytes that were hashed, in both forms.
+- **`verify_signed_message_trusted_devices(msg, body, audience, AuthorDevices {
   author_genesis, devices }, when)`** checks a message against a
   caller-supplied set of device keys, with no registry. It is the check
   behind `identity-request-auth`'s `TrustedDeviceSet`, the request-auth core,
@@ -146,7 +154,7 @@ History is checked once; messages are checked against it.
    `PrincipalRegistry` inside (field 1 of the body) and builds the lookups.
    `resolver.check_successor(&accepted_chains)` rejects a version that forks
    or rewinds any principal's root chain; persist the returned set.
-3. `verify_chain`, `verify_signed_message`, `verify_approval` and
+3. `verify_chain`, `verify_signed_message` (with a `MessageBody`), `verify_approval` and
    `verify_peer_revocation` check one input against a resolver at a time
    given as `When::Live { now }` (adds the ±30 s skew) or
    `When::Accepted(AcceptedAt::from_receiver_record(t))`.
