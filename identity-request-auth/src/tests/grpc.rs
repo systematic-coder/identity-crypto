@@ -819,8 +819,22 @@ async fn a_stream_the_caller_drops_early_is_not_marked_ended() {
         .expect("infallible");
     let ended = s.ended().expect("a server stream carries the marker");
     drop(resp);
-    s.clock.set(T0 + SESSION_SECONDS + 10);
     assert!(!ended.is_set());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_nobody_reads_is_marked_ended_when_dropped_after_the_session() {
+    let s = server();
+    let resp = s
+        .client()
+        .oneshot(request(WATCH, framed(MESSAGE)))
+        .await
+        .expect("infallible");
+    let ended = s.ended().expect("a server stream carries the marker");
+    s.clock.set(T0 + SESSION_SECONDS);
+    assert!(!ended.is_set(), "nothing has polled it");
+    drop(resp);
+    assert!(ended.is_set());
 }
 
 #[tokio::test(start_paused = true)]

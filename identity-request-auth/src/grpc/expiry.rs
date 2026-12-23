@@ -16,7 +16,8 @@ use tonic::Status;
 /// Whether the layer ended this server stream because the caller's session
 /// expired. In the request extensions of every server-streaming call: a handler
 /// keeps a clone and reads it when its stream is dropped. It is set before the
-/// closing trailers are handed out, so a caller that left earlier reads `false`.
+/// closing trailers are handed out, or when the response is dropped after the
+/// deadline; a caller that left earlier reads `false`.
 #[derive(Clone, Debug, Default)]
 pub struct SessionEnded(Arc<AtomicBool>);
 
@@ -80,6 +81,17 @@ fn until(clock: &dyn Clock, not_after: i64) -> Duration {
     Duration::from_secs((not_after - clock.now().seconds).max(1) as u64)
 }
 
+/// A body dropped after the deadline ended with the session, even if nothing polled
+/// it there (a caller that stopped reading is not polled). This runs before the
+/// inner body is dropped, so the handler's stream sees the marker.
+impl Drop for ExpiringBody {
+    fn drop(&mut self) {
+        if !self.done && self.clock.now().seconds >= self.not_after {
+            self.ended.set();
+        }
+    }
+}
+
 impl HttpBody for ExpiringBody {
     type Data = Bytes;
     type Error = Status;
@@ -100,7 +112,11 @@ impl HttpBody for ExpiringBody {
                 this.done = true;
                 return Poll::Ready(None);
             }
-            Poll::Ready(frame) => return Poll::Ready(frame),
+            Poll::Ready(frame) => {
+                // Trailers are the end: nothing is added after them.
+                this.done = matches!(&frame, Some(Ok(f)) if f.is_trailers());
+                return Poll::Ready(frame);
+            }
             Poll::Pending => {}
         }
         // The stream is idle: wait for the deadline.
