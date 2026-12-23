@@ -20,7 +20,8 @@
 //!   the body. Say which methods stream with `method_kinds`.
 //! * A **server-streaming** response ends with `UNAUTHENTICATED` in its
 //!   trailers at [`crate::VerifiedCaller::session_not_after`]: a stream does not
-//!   outlive the session that opened it.
+//!   outlive the session that opened it. The handler finds a [`SessionEnded`] in
+//!   the extensions that says whether this is how its stream ended.
 //! * A **pass-through** method (the server's `allow_unsigned`, the client's
 //!   `pass_through`) is skipped entirely: checked before anything is buffered or
 //!   hashed, so its body is neither size-limited nor read by these layers.
@@ -44,6 +45,7 @@ use crate::{
     audience_for, seal_request, split_path, AuthError, Clock, RequestSigner, VerifiedCaller,
 };
 use expiry::ExpiringBody;
+pub use expiry::SessionEnded;
 use http::{Request, Response};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use identity_crypto::pb;
@@ -508,6 +510,7 @@ where
             let (mut parts, body) = req.into_parts();
             // Nothing a request arrives with may pass for a verified caller.
             parts.extensions.remove::<VerifiedCaller>();
+            parts.extensions.remove::<SessionEnded>();
             let path = parts.uri.path().to_owned();
             // A pass-through method is skipped before anything else: no
             // buffering, no hashing, no size limit.
@@ -588,12 +591,21 @@ where
                 extend(&caller, &mut parts.extensions);
             }
             parts.extensions.insert(caller);
+            let ended = SessionEnded::default();
+            if let MethodKind::ServerStreaming = kind {
+                parts.extensions.insert(ended.clone());
+            }
             let response = inner
                 .call(Request::from_parts(parts, Body::new(Full::new(collected))))
                 .await?;
             Ok(match kind {
                 MethodKind::ServerStreaming => response.map(|body| {
-                    Body::new(ExpiringBody::new(body, config.clock.clone(), not_after))
+                    Body::new(ExpiringBody::new(
+                        body,
+                        config.clock.clone(),
+                        not_after,
+                        ended,
+                    ))
                 }),
                 _ => response,
             })

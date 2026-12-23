@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "identity-request-auth"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "bytes",

@@ -3,7 +3,9 @@
 //! hash differs from the signed hash is refused. Built with `--features tonic`.
 
 use crate::grpc::TrustedDevices;
-use crate::grpc::{MethodKind, RequestAuthLayer, SignRequests, Verifier, REQUEST_HEADER};
+use crate::grpc::{
+    MethodKind, RequestAuthLayer, SessionEnded, SignRequests, Verifier, REQUEST_HEADER,
+};
 use crate::testkit::{block_on, FakeClock, RecordDevices, StaticDevices, TestPrincipal};
 use crate::{
     audience_for, seal_request, Clock, ClockTolerance, KeyRecord, LookupError, NonceCaps,
@@ -105,6 +107,8 @@ pub(super) struct Server {
     refusals: Arc<Mutex<Vec<String>>>,
     /// What a streaming response yields: the handler's body reads from here.
     pub(super) stream: Arc<Mutex<VecDeque<Bytes>>>,
+    /// The marker the last request carried, if it carried one.
+    ended: Arc<Mutex<Option<SessionEnded>>>,
 }
 
 pub(super) fn server() -> Server {
@@ -128,6 +132,7 @@ fn server_with(caps: NonceCaps) -> Server {
         reached: Arc::new(Mutex::new((0, 0))),
         refusals: Arc::new(Mutex::new(Vec::new())),
         stream: Arc::new(Mutex::new(VecDeque::new())),
+        ended: Arc::new(Mutex::new(None)),
     }
 }
 
@@ -181,6 +186,10 @@ impl Server {
         .method_kinds(kind_of)
     }
 
+    fn ended(&self) -> Option<SessionEnded> {
+        self.ended.lock().expect("lock").clone()
+    }
+
     fn refusals(&self) -> Vec<String> {
         self.refusals.lock().expect("lock").clone()
     }
@@ -199,11 +208,14 @@ impl Server {
         let seen = self.seen.clone();
         let reached = self.reached.clone();
         let stream = self.stream.clone();
+        let ended = self.ended.clone();
         service_fn(move |req: Request<Body>| {
             let seen = seen.clone();
             let reached = reached.clone();
             let stream = stream.clone();
+            let ended = ended.clone();
             async move {
+                *ended.lock().expect("lock") = req.extensions().get::<SessionEnded>().cloned();
                 *seen.lock().expect("lock") = req
                     .extensions()
                     .get::<VerifiedCaller>()
@@ -755,6 +767,9 @@ async fn a_server_streaming_response_ends_with_an_error_status_at_the_session_en
     };
     assert_eq!(frame.into_data().expect("data").as_ref(), b"one");
 
+    let ended = s.ended().expect("a server stream carries the marker");
+    assert!(!ended.is_set(), "the stream is still open");
+
     // The session certificate ends here; the fake clock reaches it before the second frame.
     s.clock.set(T0 + SESSION_SECONDS);
     let Poll::Ready(Some(Ok(frame))) = poll_once(&mut body) else {
@@ -764,6 +779,7 @@ async fn a_server_streaming_response_ends_with_an_error_status_at_the_session_en
         .into_trailers()
         .expect("trailers, not the queued 'two'");
     assert_eq!(trailers.get("grpc-status").expect("a status"), "16");
+    assert!(ended.is_set(), "the layer says why it ended the stream");
     assert!(poll_once(&mut body).is_ready_none(), "and then it is over");
 }
 
@@ -778,6 +794,8 @@ async fn an_idle_server_stream_still_ends_when_the_session_does() {
     let mut body = resp.into_body();
     assert!(poll_once(&mut body).is_pending(), "nothing to send yet");
 
+    let ended = s.ended().expect("a server stream carries the marker");
+
     // Time passes with no frames: the timer, not a poll of data, ends the stream.
     s.clock.set(T0 + SESSION_SECONDS);
     tokio::time::advance(std::time::Duration::from_secs(SESSION_SECONDS as u64)).await;
@@ -788,6 +806,21 @@ async fn an_idle_server_stream_still_ends_when_the_session_does() {
         .expect("not an error");
     let trailers = frame.into_trailers().expect("trailers");
     assert_eq!(trailers.get("grpc-status").expect("a status"), "16");
+    assert!(ended.is_set());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_the_caller_drops_early_is_not_marked_ended() {
+    let s = server();
+    let resp = s
+        .client()
+        .oneshot(request(WATCH, framed(MESSAGE)))
+        .await
+        .expect("infallible");
+    let ended = s.ended().expect("a server stream carries the marker");
+    drop(resp);
+    s.clock.set(T0 + SESSION_SECONDS + 10);
+    assert!(!ended.is_set());
 }
 
 #[tokio::test(start_paused = true)]
@@ -799,6 +832,7 @@ async fn a_unary_response_is_not_cut_at_the_session_end() {
         .oneshot(request(PATH, framed(MESSAGE)))
         .await
         .expect("infallible");
+    assert!(s.ended().is_none(), "a unary call carries no marker");
     let mut body = resp.into_body();
     s.clock.set(T0 + SESSION_SECONDS + 10);
     let Poll::Ready(Some(Ok(frame))) = poll_once(&mut body) else {

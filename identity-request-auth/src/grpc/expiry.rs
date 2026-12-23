@@ -5,12 +5,30 @@ use http::HeaderMap;
 use http_body::{Body as HttpBody, Frame};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::time::{sleep, Sleep};
 use tonic::body::Body;
 use tonic::Status;
+
+/// Whether the layer ended this server stream because the caller's session
+/// expired. In the request extensions of every server-streaming call: a handler
+/// keeps a clone and reads it when its stream is dropped. It is set before the
+/// closing trailers are handed out, so a caller that left earlier reads `false`.
+#[derive(Clone, Debug, Default)]
+pub struct SessionEnded(Arc<AtomicBool>);
+
+impl SessionEnded {
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 
 /// A server-streaming response that ends, with an `UNAUTHENTICATED` status in
 /// its trailers, once the caller's session certificate has expired.
@@ -24,10 +42,16 @@ pub(super) struct ExpiringBody {
     not_after: i64,
     timer: Pin<Box<Sleep>>,
     done: bool,
+    ended: SessionEnded,
 }
 
 impl ExpiringBody {
-    pub(super) fn new(inner: Body, clock: Arc<dyn Clock>, not_after: i64) -> Self {
+    pub(super) fn new(
+        inner: Body,
+        clock: Arc<dyn Clock>,
+        not_after: i64,
+        ended: SessionEnded,
+    ) -> Self {
         let timer = Box::pin(sleep(until(&*clock, not_after)));
         Self {
             inner,
@@ -35,11 +59,13 @@ impl ExpiringBody {
             not_after,
             timer,
             done: false,
+            ended,
         }
     }
 
     fn end(&mut self) -> Poll<Option<Result<Frame<Bytes>, Status>>> {
         self.done = true;
+        self.ended.set();
         let mut trailers = HeaderMap::new();
         default_reject(AuthError::SessionExpired)
             .add_header(&mut trailers)
