@@ -341,6 +341,19 @@ mod proto_tests {
     }
 
     #[test]
+    fn a_message_keeps_whether_a_reply_is_needed() {
+        let message = pb::Message {
+            reply: pb::ReplyExpected::NotNeeded as i32,
+            ..Default::default()
+        };
+        let read = pb::Message::decode(message.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(read.reply(), pb::ReplyExpected::NotNeeded);
+        // An encoding without field 8 (only body = "hi") reads as unspecified.
+        let old = pb::Message::decode(&[0x3a, 0x02, b'h', b'i'][..]).unwrap();
+        assert_eq!(old.reply(), pb::ReplyExpected::Unspecified);
+    }
+
+    #[test]
     fn proto_include_dir_points_at_the_real_proto_file() {
         let path =
             std::path::Path::new(proto_include_dir()).join("identitycrypto/v1/identity.proto");
