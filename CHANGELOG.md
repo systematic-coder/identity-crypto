@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- identity-crypto 0.15.0 (wire addition): `Message` gains `ReplyExpected reply = 8` (needed / not needed). A message without it decodes as unspecified, which readers treat as needed. Rust code that writes a `pb::Message` literal must set the field. Consumers move all identity-crypto crates to this one sha.
+
 - identity-request-auth 0.3.1: a server-streaming call carries `grpc::SessionEnded` in its request extensions. It is set when the layer ends the stream because the caller's session expired, before the closing trailers go out, so a handler can tell that ending from a caller that left. Additive.
 
 - identity-crypto 0.14.0, identity-request-auth 0.3.0, identity-request-signer 0.5.0 (wire change, approved by gp 2026-12-19): signed requests are no longer capped by the HTTP header limit. A request's whole `SignedMessage`, body included, used to travel in the `x-request-bin` header, so a body near 16 KiB failed with HTTP 431 (`header_list_way_too_large`).

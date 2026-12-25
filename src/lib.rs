@@ -293,6 +293,7 @@ mod proto_tests {
                 nanos: 2,
             }),
             body: "hi".into(),
+            reply: pb::ReplyExpected::Needed as i32,
         };
         round_trip(message);
         let hosted = pb::DaemonHosted {

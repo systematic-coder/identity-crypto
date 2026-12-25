@@ -95,7 +95,9 @@ versions, persistence and policy are the caller's.
 ## Messages and ids
 
 - **`pb::Message`** is the body of an author's `SignedMessage` (`message_id`,
-  `to: [Target]`, `reply_to`, `references`, `mentions`, `authored_at`, `body`).
+  `to: [Target]`, `reply_to`, `references`, `mentions`, `authored_at`, `body`,
+  `reply` (`ReplyExpected`: whether the author waits for a reply; unset reads as
+  needed)).
   The author is the `SignedMessage` signer, never a field. `pb::Target` is a
   `RoomId` or a `RecipientId`; `pb::Targets` is one message's list.
 - **`pb::Delivery`** is signed per recipient by the deliverer under

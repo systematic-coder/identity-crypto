@@ -108,6 +108,13 @@ message Target {
 }
 message Targets { repeated Target targets = 1; }
 
+// Whether the author waits for a reply.
+enum ReplyExpected {
+  REPLY_EXPECTED_UNSPECIFIED = 0;  // older message; read as needed
+  REPLY_EXPECTED_NEEDED = 1;
+  REPLY_EXPECTED_NOT_NEEDED = 2;
+}
+
 // The body of an author's SignedMessage. The author is the SignedMessage
 // signer, never a field.
 message Message {
@@ -118,6 +125,7 @@ message Message {
   repeated string mentions = 5;        // canonical p256:<hex> ids
   google.protobuf.Timestamp authored_at = 6;
   string body = 7;
+  ReplyExpected reply = 8;
 }
 
 // Per recipient, signed by the deliverer. messages are carried verbatim;
