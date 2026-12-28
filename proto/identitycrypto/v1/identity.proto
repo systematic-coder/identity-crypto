@@ -250,6 +250,7 @@ message DeviceBinding {                // one human device
   optional KeyDelegation approval = 2; // the entry's root -> approval key (hardware)
   reserved 3;
   optional string host_daemon_id = 4;  // the DAEMON on this device; absent = hostless
+  optional string name = 5;            // this remote's name; see check_name
 }
 
 // Every principal a receiver has ever accepted, so a removed and re-added

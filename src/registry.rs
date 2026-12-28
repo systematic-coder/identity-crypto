@@ -26,6 +26,7 @@ pub struct VerifiedBinding {
     pub(crate) device_key: PublicKey,
     pub(crate) approval: Option<(pb::KeyDelegation, PublicKey)>,
     pub(crate) host: Option<PrincipalId>,
+    pub(crate) name: Option<String>,
 }
 
 impl VerifiedBinding {
@@ -47,6 +48,11 @@ impl VerifiedBinding {
     /// `None` = hostless.
     pub fn host(&self) -> Option<&PrincipalId> {
         self.host.as_ref()
+    }
+    /// For editors. It includes frozen and revoked remotes, so nothing that
+    /// shows a name uses it (that is `Resolver::remote_name`).
+    pub fn stored_name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 }
 
@@ -153,6 +159,27 @@ fn check_delegation(
 
 fn is_16_hex(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The rule for every name an editor writes: a computer's (`RegistryEntry.name`)
+/// and a remote's (`DeviceBinding.name`).
+pub fn check_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        return Err(bad("name", "empty"));
+    }
+    if is_16_hex(name) {
+        return Err(bad("name", "16 hex characters"));
+    }
+    if name.len() > 64 {
+        return Err(bad("name", "longer than 64 bytes"));
+    }
+    if !name.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        return Err(bad("name", "not printable ASCII"));
+    }
+    if name.starts_with(' ') || name.ends_with(' ') {
+        return Err(bad("name", "leading or trailing space"));
+    }
+    Ok(())
 }
 
 pub(crate) fn check_registry(
@@ -318,6 +345,15 @@ pub(crate) fn check_registry(
                 .ok_or_else(|| bad("devices.device", "missing"))?;
             let device_key =
                 check_delegation(d, id, root, pb::KeyPurpose::Device, "devices.device")?;
+            let name = match &b.name {
+                None => None,
+                Some(n) => {
+                    check_name(n).map_err(|_| {
+                        bad("devices.name", "not a valid remote name (see check_name)")
+                    })?;
+                    Some(n.clone())
+                }
+            };
             let device_enc = key(&d.delegated_encryption)
                 .expect("a DEVICE transcript requires the encryption half");
             keys.add(&device_key)?;
@@ -354,6 +390,7 @@ pub(crate) fn check_registry(
                 device_key,
                 approval,
                 host,
+                name,
             });
         }
 
@@ -427,8 +464,60 @@ pub(crate) fn check_registry(
     if !authority_seen {
         return Err(bad("entries", "no HUMAN entry for the authority"));
     }
+
+    // Names of live entries and live remotes (a remote is live when its entry
+    // is not frozen and its device key has no revocation in the entry).
+    let mut live_names: HashSet<&str> = HashSet::new();
+    for v in entries.values().filter(|v| !v.frozen) {
+        if let Some(n) = &v.name {
+            live_names.insert(n.as_str());
+        }
+    }
+    for v in entries.values().filter(|v| !v.frozen) {
+        for b in &v.bindings {
+            let Some(n) = &b.name else { continue };
+            if v.revocations.iter().any(|(k, _)| k == &b.device_key) {
+                continue;
+            }
+            if !live_names.insert(n.as_str()) {
+                return Err(bad("devices.name", "shared with another live name"));
+            }
+        }
+    }
+
     Ok(CheckedRegistry {
         entries,
         allow_peer_revocation: reg.allow_peer_revocation,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_name_accepts_and_refuses() {
+        let long = "a".repeat(64);
+        for ok in ["m5-mac", "a", long.as_str()] {
+            assert!(check_name(ok).is_ok(), "{ok:?} should be accepted");
+        }
+        let too_long = "a".repeat(65);
+        for bad in [
+            "",
+            too_long.as_str(),
+            "0123456789abcdef",
+            "a\u{2019}s",
+            "a\tb",
+            " a",
+            "a ",
+        ] {
+            assert!(
+                matches!(
+                    check_name(bad),
+                    Err(Error::InvalidRegistry { field: "name", .. })
+                ),
+                "{bad:?} should be refused"
+            );
+        }
+    }
 }

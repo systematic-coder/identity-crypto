@@ -296,6 +296,7 @@ impl Fleet {
             device: Some(self.laptop_deleg.clone()),
             approval: Some(self.presence_deleg.clone()),
             host_daemon_id: Some(self.daemon.id().to_string()),
+            name: None,
         }];
         let mut daemon = entry(&self.daemon, pb::PrincipalKind::Daemon);
         daemon.revocations = self.daemon_revocations.clone();
