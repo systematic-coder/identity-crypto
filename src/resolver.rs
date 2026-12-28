@@ -825,6 +825,35 @@ mod tests {
     }
 
     #[test]
+    fn a_frozen_entry_frees_its_names_for_live_ones() {
+        // a frozen HUMAN's remote may share a name with a live computer
+        let mut f = Fleet::new();
+        let alice = Principal::new();
+        let (_, alice_deleg) = alice.delegate_device(T0, i64::MAX);
+        let mut e = entry(&alice, pb::PrincipalKind::Human);
+        e.devices = vec![pb::DeviceBinding {
+            device: Some(alice_deleg),
+            approval: None,
+            host_daemon_id: None,
+            name: Some("x".into()),
+        }];
+        e.frozen = true;
+        f.extra.push(e);
+        let r = mutate(&f, |r| r.entries[1].name = Some("x".into())).unwrap();
+        assert_eq!(r.computer_name(&f.daemon.id(), T0), Some("x"));
+
+        // a frozen computer's name may be given to a live remote
+        let f = Fleet::new();
+        let r = mutate(&f, |r| {
+            r.entries[0].devices[0].name = Some("x".into());
+            r.entries[1].name = Some("x".into());
+            r.entries[1].frozen = true;
+        })
+        .unwrap();
+        assert_eq!(r.remote_name(&f.laptop.public(), T0), Some("x"));
+    }
+
+    #[test]
     fn an_old_style_computer_name_still_verifies() {
         let f = Fleet::new();
         let long = "a".repeat(80);
