@@ -26,6 +26,7 @@ pub struct VerifiedBinding {
     pub(crate) device_key: PublicKey,
     pub(crate) approval: Option<(pb::KeyDelegation, PublicKey)>,
     pub(crate) host: Option<PrincipalId>,
+    pub(crate) name: Option<String>,
 }
 
 impl VerifiedBinding {
@@ -47,6 +48,11 @@ impl VerifiedBinding {
     /// `None` = hostless.
     pub fn host(&self) -> Option<&PrincipalId> {
         self.host.as_ref()
+    }
+    /// For editors. It includes frozen and revoked remotes, so nothing that
+    /// shows a name uses it; that is `Resolver::remote_name`.
+    pub fn stored_name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 }
 
@@ -153,6 +159,31 @@ fn check_delegation(
 
 fn is_16_hex(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The rules for a name, as the reason it breaks them.
+fn name_rule(name: &str) -> std::result::Result<(), &'static str> {
+    if name.is_empty() {
+        return Err("empty");
+    }
+    if is_16_hex(name) {
+        return Err("16 hex characters");
+    }
+    if name.len() > 64 {
+        return Err("longer than 64 bytes");
+    }
+    if !name.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        return Err("not printable ASCII");
+    }
+    if name.starts_with(' ') || name.ends_with(' ') {
+        return Err("leading or trailing space");
+    }
+    Ok(())
+}
+
+/// Checks a name an editor writes for a computer or a remote.
+pub fn check_name(name: &str) -> Result<()> {
+    name_rule(name).map_err(|reason| bad("name", reason))
 }
 
 pub(crate) fn check_registry(
@@ -338,6 +369,13 @@ pub(crate) fn check_registry(
                 }
                 None => None,
             };
+            let name = match &b.name {
+                None => None,
+                Some(n) => {
+                    name_rule(n).map_err(|r| bad("devices.name", r))?;
+                    Some(n.clone())
+                }
+            };
             let host = match &b.host_daemon_id {
                 None => None,
                 Some(h) => {
@@ -354,6 +392,7 @@ pub(crate) fn check_registry(
                 device_key,
                 approval,
                 host,
+                name,
             });
         }
 
@@ -427,8 +466,60 @@ pub(crate) fn check_registry(
     if !authority_seen {
         return Err(bad("entries", "no HUMAN entry for the authority"));
     }
+
+    // Live names, checked after every entry's revocations are known. A
+    // computer is a non-frozen entry; a remote is a binding of a non-frozen
+    // entry whose key that entry does not revoke. Exact, case-sensitive.
+    let mut live: HashSet<&str> = HashSet::new();
+    for e in entries.values().filter(|e| !e.frozen) {
+        if let Some(n) = &e.name {
+            live.insert(n.as_str());
+        }
+    }
+    for e in entries.values().filter(|e| !e.frozen) {
+        for b in &e.bindings {
+            let Some(n) = &b.name else { continue };
+            if e.revocations.iter().any(|(k, _)| k == &b.device_key) {
+                continue;
+            }
+            if !live.insert(n.as_str()) {
+                return Err(bad("devices.name", "shared by two live names"));
+            }
+        }
+    }
     Ok(CheckedRegistry {
         entries,
         allow_peer_revocation: reg.allow_peer_revocation,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_name_accepts_and_refuses() {
+        let long = "x".repeat(64);
+        for ok in ["m5-mac", "a", long.as_str()] {
+            assert!(check_name(ok).is_ok(), "{ok:?}");
+        }
+        let too_long = "x".repeat(65);
+        for bad_name in [
+            "",
+            too_long.as_str(),
+            "0123456789abcdef",
+            "a\u{2019}s",
+            "a\tb",
+            " a",
+            "a ",
+        ] {
+            assert!(
+                matches!(
+                    check_name(bad_name),
+                    Err(Error::InvalidRegistry { field: "name", .. })
+                ),
+                "{bad_name:?}"
+            );
+        }
+    }
 }

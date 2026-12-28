@@ -1,7 +1,7 @@
 //! `Resolver`: a verified registry plus verified peer revocations, built
 //! only from signed inputs (1b spec section 4).
 
-use crate::registry::{check_registry, VerifiedBinding, VerifiedEntry};
+use crate::registry::{check_registry, PrincipalKind, VerifiedBinding, VerifiedEntry};
 use crate::{pb, Error, PrincipalId, PublicKey, Result, VerifiedDocument};
 use prost::Message;
 use std::collections::BTreeMap;
@@ -131,6 +131,32 @@ impl Resolver {
             .find(|b| b.device_key() == device)
     }
 
+    /// The name of a DAEMON entry that is not frozen at `at`.
+    pub fn computer_name(&self, computer: &PrincipalId, at: i64) -> Option<&str> {
+        let e = self.entry(computer)?;
+        if e.kind() != PrincipalKind::Daemon || self.is_frozen(computer, at) {
+            return None;
+        }
+        e.name()
+    }
+
+    /// The name of a remote, read only while it is live at `at`: its entry is
+    /// not frozen, the signed entry never revoked this key, and no peer
+    /// revocation is in force.
+    pub fn remote_name(&self, device: &PublicKey, at: i64) -> Option<&str> {
+        let (principal, e) = self
+            .entries
+            .iter()
+            .find(|(_, e)| e.bindings().iter().any(|b| b.device_key() == device))?;
+        if self.is_frozen(principal, at)
+            || e.revocations.iter().any(|(k, _)| k == device)
+            || self.is_revoked(principal, device, at)
+        {
+            return None;
+        }
+        self.binding(principal, device)?.stored_name()
+    }
+
     /// False for a principal with no entry; callers look the entry up first.
     pub fn is_frozen(&self, principal: &PrincipalId, at: i64) -> bool {
         let Some(e) = self.entry(principal) else {
@@ -161,6 +187,7 @@ impl Resolver {
 mod tests {
     use super::*;
     use crate::testkit::*;
+    use crate::verify_peer_revocation;
     use crate::{verify_signed_document, AuthorityChain};
     use crate::{AllowedHost, PrincipalKind};
     use prost::Message;
@@ -446,6 +473,7 @@ mod tests {
             device: Some(alice_deleg),
             approval: None,
             host_daemon_id: None,
+            name: None,
         }];
         f.extra.push(e.clone());
         let r = f.resolver();
@@ -670,5 +698,135 @@ mod tests {
         .unwrap();
         assert!(r.resolve_name("laptop", T0).is_empty());
         assert!(r.is_frozen(&f.daemon.id(), T0));
+    }
+
+    fn phone(f: &Fleet, name: &str) -> pb::DeviceBinding {
+        let (_, device) = f.owner.delegate_device(T0, i64::MAX);
+        pb::DeviceBinding {
+            device: Some(device),
+            approval: None,
+            host_daemon_id: None,
+            name: Some(name.into()),
+        }
+    }
+
+    #[test]
+    fn a_remote_name_is_read_back() {
+        let f = Fleet::new();
+        let r = mutate(&f, |r| {
+            r.entries[0].devices[0].name = Some("m5-mac".into());
+            r.entries[1].name = Some("server".into());
+        })
+        .unwrap();
+        assert_eq!(r.remote_name(&f.laptop.public(), T0), Some("m5-mac"));
+        assert_eq!(r.computer_name(&f.daemon.id(), T0), Some("server"));
+        assert_eq!(r.computer_name(&f.owner.id(), T0), None);
+    }
+
+    #[test]
+    fn a_bad_remote_name_is_refused() {
+        let f = Fleet::new();
+        invalid(
+            mutate(&f, |r| r.entries[0].devices[0].name = Some(String::new())),
+            "devices.name",
+        );
+        invalid(
+            mutate(&f, |r| {
+                r.entries[0].devices[0].name = Some("a\u{2019}s".into())
+            }),
+            "devices.name",
+        );
+    }
+
+    #[test]
+    fn a_name_shared_by_a_computer_and_a_remote_is_refused() {
+        let f = Fleet::new();
+        invalid(
+            mutate(&f, |r| {
+                r.entries[1].name = Some("x".into());
+                r.entries[0].devices[0].name = Some("x".into());
+            }),
+            "devices.name",
+        );
+        invalid(
+            mutate(&f, |r| {
+                r.entries[0].devices[0].name = Some("x".into());
+                r.entries[0].devices.push(phone(&f, "x"));
+            }),
+            "devices.name",
+        );
+    }
+
+    #[test]
+    fn a_frozen_entry_or_revoked_remote_gives_no_name_and_frees_it() {
+        let mut f = Fleet::new();
+        let at = T0 + 100;
+        f.owner_revocations = vec![f.owner.revoke(&f.laptop.public(), at)];
+        let r = mutate(&f, |r| {
+            r.entries[0].devices[0].name = Some("m5-mac".into());
+            r.entries[1].name = Some("m5-mac".into());
+        })
+        .unwrap();
+        assert_eq!(r.remote_name(&f.laptop.public(), at + DAY), None);
+        assert_eq!(r.remote_name(&f.laptop.public(), at - 1), None);
+        assert_eq!(r.computer_name(&f.daemon.id(), at), Some("m5-mac"));
+        f.owner_revocations.clear();
+
+        let r = mutate(&f, |r| {
+            r.entries[0].devices[0].name = Some("m5-mac".into());
+            r.entries[1].name = Some("server".into());
+        })
+        .unwrap();
+        assert_eq!(r.computer_name(&f.daemon.id(), T0), Some("server"));
+        let frozen = mutate(&f, |r| {
+            r.entries[1].name = Some("server".into());
+            r.entries[1].frozen = true;
+        })
+        .unwrap();
+        assert_eq!(frozen.computer_name(&f.daemon.id(), T0), None);
+
+        let p = peer_revocation(&f, &r, &f.daemon.genesis(), None, T0 + 60);
+        let r2 = r
+            .with_peer_revocation(verify_peer_revocation(&p, &r, LIVE).unwrap())
+            .unwrap();
+        assert_eq!(r2.computer_name(&f.daemon.id(), T0 + 60), None);
+        let p = peer_revocation(
+            &f,
+            &r,
+            &f.owner.genesis(),
+            Some(&f.laptop.public()),
+            T0 + 60,
+        );
+        let r3 = r
+            .with_peer_revocation(verify_peer_revocation(&p, &r, LIVE).unwrap())
+            .unwrap();
+        assert_eq!(r3.remote_name(&f.laptop.public(), T0 + 60), None);
+
+        let alice = Principal::new();
+        let (alice_dev, alice_deleg) = alice.delegate_device(T0, i64::MAX);
+        let mut e = entry(&alice, pb::PrincipalKind::Human);
+        e.devices = vec![pb::DeviceBinding {
+            device: Some(alice_deleg),
+            approval: None,
+            host_daemon_id: None,
+            name: Some("alice-phone".into()),
+        }];
+        e.frozen = true;
+        f.extra.push(e);
+        let r = f.resolver();
+        assert_eq!(r.remote_name(&alice_dev.public(), T0), None);
+    }
+
+    #[test]
+    fn an_old_style_computer_name_still_verifies() {
+        let f = Fleet::new();
+        let long = "x".repeat(80);
+        let r = mutate(&f, |r| r.entries[1].name = Some(long.clone())).unwrap();
+        assert_eq!(r.computer_name(&f.daemon.id(), T0), Some(long.as_str()));
+        let r = mutate(&f, |r| r.entries[1].name = Some("Anna\u{2019}s Mac".into())).unwrap();
+        assert_eq!(
+            r.computer_name(&f.daemon.id(), T0),
+            Some("Anna\u{2019}s Mac")
+        );
     }
 }

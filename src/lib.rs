@@ -61,7 +61,7 @@ pub use keys::{
 };
 pub use principal::{PrincipalId, ShortId};
 pub use public_key::{PublicKey, PublicKeyDuo};
-pub use registry::{AllowedHost, PrincipalKind, VerifiedBinding, VerifiedEntry};
+pub use registry::{check_name, AllowedHost, PrincipalKind, VerifiedBinding, VerifiedEntry};
 pub use resolver::{Resolver, VerifiedPeerRevocation};
 pub use rust_jwk_duo as jwk_duo;
 pub use session::{
@@ -258,6 +258,7 @@ mod proto_tests {
                 device: Some(delegation()),
                 approval: Some(delegation()),
                 host_daemon_id: Some("p256:05".into()),
+                name: None,
             }],
             allowed_hosts: vec!["*".into()],
             hosts_held_agents: true,

@@ -161,6 +161,8 @@ History is checked once; messages are checked against it.
    given as `When::Live { now }` (adds the ±30 s skew) or
    `When::Accepted(AcceptedAt::from_receiver_record(t))`.
 
+Names: `Resolver::computer_name(computer, at)` and `Resolver::remote_name(device, at)` are the only reads to show a name; `check_name` is the rule editors call on every name they write.
+
 ## What it owns
 
 - **Types:** `PublicKey` (SEC1 uncompressed P-256, validated),

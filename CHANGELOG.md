@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- identity-crypto 0.16.0 (wire addition): `DeviceBinding` gains `optional string name = 5`, a remote's name (field 3 stays reserved). Computers keep `RegistryEntry.name`. New `check_name` is the one rule editors use for names: not empty, not 16 hex characters, at most 64 bytes, printable ASCII, no leading or trailing space. Verification checks remote names with it and keeps the old computer-name rules (not empty, not 16 hex, unique among live entries), so existing lists still verify. Names are unique across live computers and live remotes, exact and case-sensitive. New reads on `Resolver`: `computer_name(computer, at)` and `remote_name(device, at)`, which return `None` for frozen or revoked entries and keys. `VerifiedBinding::stored_name()` is for editors only.
+  - Older verifiers ignore field 5 and do not see remote names.
+  - Older editors silently DROP remote names when they rewrite a list. Every daemon and editor must update before the first remote is named.
+  - Consumers: show names only through `computer_name` and `remote_name`, never `stored_name`. Rust code that writes a `pb::DeviceBinding` literal must set `name` (`name: None` for no name). Re-pin the signed list.
+
 - identity-crypto 0.15.0 (wire addition): `Message` gains `ReplyExpected reply = 8` (needed / not needed). A message without it decodes as unspecified, which readers treat as needed. Rust code that writes a `pb::Message` literal must set the field. Consumers move all identity-crypto crates to this one sha.
 
 - identity-request-auth 0.3.1: a server-streaming call carries `grpc::SessionEnded` in its request extensions. It is set when the layer ends the stream because the caller's session expired, before the closing trailers go out, so a handler can tell that ending from a caller that left. Additive.

@@ -1281,6 +1281,7 @@ mod tests {
             device: Some(alice_deleg.clone()),
             approval: None,
             host_daemon_id: None,
+            name: None,
         }];
         f.extra.push(e);
         let r = f.resolver();
@@ -1869,6 +1870,7 @@ mod tests {
             device: Some(phone_device),
             approval: Some(phone_approval),
             host_daemon_id: None,
+            name: None,
         });
         let r = resolver_for(&f.owner, registry).unwrap();
         let session = laptop_session(&f, &r);
